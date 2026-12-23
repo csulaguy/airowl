@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 6
+#define DRV_MINOR 7
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -181,6 +181,7 @@ static void popf(u16 f)
 static AIRO a;
 static PCIC p;
 static u8 initmode = 1;
+static volatile u8 inint;          /* inside service(): interrupt or timer context */
 static u16 irq;                     /* 0 = polled */
 static u16 sel_attr, sel_tx, sel_td;
 static volatile u8 busy, irqseen;
@@ -293,7 +294,7 @@ void dlog(const char *fmt, ...)
     va_end(ap);
     for (s = line; *s; s++) logc(*s);
     logc('\n');
-    if (initmode) {
+    if (initmode && !inint) {           /* the screen only from the INIT thread, never from an interrupt */
         say("  ");
         say(line);
         say("\r\n");
@@ -416,6 +417,7 @@ static void rx_one(void)
 static void service(void)
 {
     u16 n, ev, f;
+    inint = 1;
     for (n = 0; n < 32; n++) {
         f = pushf_cli();
         ev = airo_events(&a);
@@ -429,6 +431,7 @@ static void service(void)
         STI();
         lwr->IndComplete(cc.CcModuleID, protds);
     }
+    inint = 0;
 }
 
 static volatile u8 irqtest;
@@ -438,6 +441,11 @@ void __cdecl irq_c(void)
 {
     if (irqtest) {                      /* init: proving the card's interrupt reaches us */
         irqhits++;
+        outw(a.io + A_EVINTEN, 0);
+        dh_eoi(irq);
+        return;
+    }
+    if (initmode) {                     /* stray event during startup: stay quiet until init is done */
         outw(a.io + A_EVINTEN, 0);
         dh_eoi(irq);
         return;
@@ -1019,8 +1027,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.6 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.6 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.7 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.7 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
@@ -1052,7 +1060,6 @@ static u16 init(u8 __far *rp)
     if (i == n_irq && !irq) dlog("no IRQ in the list works, running polled");
     msc.MscInterrupt = irq;
     if (dh_settimer(FP_OFF(timer_entry))) dlog("warning: no timer");
-    airo_irq_enable(&a, irq != 0);
 
     if (pm_call(h, 2, &cc, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN refused registration (%x)", rq.status); return 0x810C; }
     DosClose(h);
@@ -1064,6 +1071,7 @@ static u16 init(u8 __far *rp)
     if (linkwait) wait_link();
     if (verbose >= 2) { say("  (pausing 10 s)\r\n"); delay_ms(10000); }
     initmode = 0;
+    airo_irq_enable(&a, irq != 0);      /* card interrupts only once startup is completely done */
     return 0x0100;
 }
 

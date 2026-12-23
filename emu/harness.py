@@ -118,7 +118,10 @@ class Card:
         elif 0x02 <= off <= 0x06: s.parm[(off - 2) // 2] = v
         elif off in (0x18, 0x1a): s.bap[off - 0x18][0] = v
         elif off in (0x1c, 0x1e): s.bap[off - 0x1c][1] = v
-        elif off == 0x32: s.inten = v
+        elif off == 0x32:
+            s.inten = v
+            if v & 1 and getattr(s, 'rx_on_enable', None):    # a frame arrives as soon as RX interrupts go on
+                f = s.rx_on_enable; s.rx_on_enable = None; s.inject(f)
         elif off == 0x34: s.ev &= ~v
         elif off in (0x36, 0x38):
             k, o = s.bap[off - 0x36]; b = s.buf(k); b[o] = v & 0xFF; b[o + 1] = v >> 8
@@ -182,7 +185,7 @@ class Env:
         mu.mem_map(0, 0x100000)
         load(drv, mu)
         s.pcic, s.card = PCIC(), Card()
-        s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}; s.uv = []; s.uvfree = 0; s.ininit = False; s.ring0_in_init = 0
+        s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}; s.uv = []; s.uvfree = 0; s.ininit = False; s.ring0_in_init = 0; s.dosw_irq = 0; s.irqstack = []
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
         s.ini = inifile
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
@@ -247,6 +250,8 @@ class Env:
                 s.card.cor = (o, value)
 
     def lsl(s, mu, addr, size, ud):
+        sp_now = mu.reg_read(UC_X86_REG_SP)
+        while s.irqstack and sp_now > s.irqstack[-1]: s.irqstack.pop()   # the handler has returned
         if s.inirq and (mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)) == s.retaddr:
             s.inirq = False                              # the kernel's IRET restores IF
             mu.reg_write(UC_X86_REG_EFLAGS, mu.reg_read(UC_X86_REG_EFLAGS) | 0x200)
@@ -260,6 +265,7 @@ class Env:
                 cs, ip = mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)
                 sp = mu.reg_read(UC_X86_REG_SP) - 4; ss = mu.reg_read(UC_X86_REG_SS)
                 mu.mem_write((ss << 4) + sp, struct.pack('<HH', ip, cs)); mu.reg_write(UC_X86_REG_SP, sp)
+                s.irqstack.append(sp)
                 s.retaddr = (cs, ip); s.irqdelivered = getattr(s, 'irqdelivered', 0) + 1
                 mu.reg_write(UC_X86_REG_EFLAGS, mu.reg_read(UC_X86_REG_EFLAGS) & ~0x200)
                 mu.reg_write(UC_X86_REG_CS, CODE_SEG); mu.reg_write(UC_X86_REG_IP, s.irq[0])
@@ -323,6 +329,7 @@ class Env:
             return
         ordn = (o - 0x100) // 4
         if ordn == 138:                                  # DosWrite(h, buf, len, pwritten)
+            if s.irqstack and mu.reg_read(UC_X86_REG_SP) <= s.irqstack[-1]: s.dosw_irq += 1   # traps on real OS/2
             pw, ln, buf, h = struct.unpack('<IHIH', s.args(12))
             s.out += s.rd(s.far(buf), ln).decode('latin1'); s.retf(12, 0)
         elif ordn == 70:                                 # DosOpen
@@ -526,8 +533,9 @@ def main():
     print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
     return 1 if fails else 0
 
-def init_only(drv, keys, opts=None, show=False):
+def init_only(drv, keys, opts=None, show=False, prerx=None):
     e = Env(drv, None, opts); mu = e.mu
+    if prerx: e.card.rx_on_enable = prerx
     build_ini(mu, [('DRIVERNAME', 'AIROWL$')] + keys)
     rp = RP_SEG << 4
     mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
@@ -536,6 +544,7 @@ def init_only(drv, keys, opts=None, show=False):
     e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
     e.autoirq = False; e.ininit = False
     check(e.ring0_in_init == 0, 'no ring-0 mapping during INIT')
+    check(e.dosw_irq == 0, 'no screen write from interrupt context during INIT (%d)' % e.dosw_irq)
     e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
     if show: print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
     return e
@@ -561,7 +570,8 @@ def scenarios(drv):
     print('== verbose build, LINKWAIT')
     v = drv.replace('AIROWL.OS2', 'AIROWLV.OS2')
     e = init_only(v, [('IOBASE', 'AUTO'), ('INTERRUPT', 'AUTO'), ('SSID', 'EMUNET'), ('WEPKEY1', '0102030405')],
-                  {'busy_io': (0x140,), 'taken': (15,), 'wired': {11}, 'noisy': (9,)}, show=True)
+                  {'busy_io': (0x140,), 'taken': (15,), 'wired': {11}, 'noisy': (9,)}, show=True,
+                  prerx=b'\xff' * 6 + bytes.fromhex('001122334455') + b'\x08\x06' + bytes(46))
     check(e.status == 0x0100 and 'associated after' in e.out and 'CIS 20 manufacturer' in e.out, 'verbose driver reports the search, the CIS and the association')
 
 if __name__ == '__main__':

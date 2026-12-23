@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 12
+#define DRV_MINOR 13
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -824,6 +824,8 @@ static void parse_ini(ModCfg __far *m)
         else if (kwmatch(k->keyword, "SOCKET")) p.sock = (u8)(v + 0x80);   /* marks "given" */
         else if (kwmatch(k->keyword, "CHANNEL")) a.channel = (u8)v;
         else if (kwmatch(k->keyword, "TXPOWER")) a.txpower = (u16)v;
+        else if (kwmatch(k->keyword, "ANTENNA") && q->type == 1)
+            a.antenna = strieq(q->v.str, "RIGHT") ? 1 : strieq(q->v.str, "LEFT") ? 2 : 0;
         else if (kwmatch(k->keyword, "RATES")) {
             /* Mb/s: RATES = 11, or RATES = "1,2,5.5,11" */
             fmemset(a.rates, 0, 8);
@@ -1055,8 +1057,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.12 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.12 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.13 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.13 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

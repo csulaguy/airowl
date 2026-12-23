@@ -146,6 +146,15 @@ optional = yes
 editable = yes
 help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."
 
+[ANTENNA]
+display = "Antennas"
+type = string
+strlength = 5
+set = "BOTH","RIGHT","LEFT"
+optional = yes
+editable = yes
+help = "BOTH (default) lets the card pick the better antenna for each packet."
+
 [RATES]
 display = "Data rates in Mb/s (blank = all the card supports)"
 type = string

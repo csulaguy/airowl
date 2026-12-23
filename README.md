@@ -85,6 +85,7 @@ Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image w
 | `AUTH` | `"OPEN"` or `"SHARED"` |
 | `ADHOC`, `CHANNEL` | `"YES"` and 1-14 for ad-hoc |
 | `TXPOWER` | mW, one of the levels the card offers (350: 1 5 20 30 50 100) |
+| `ANTENNA` | `"BOTH"` (default: diversity, the card picks the better antenna per packet), `"RIGHT"` or `"LEFT"`. The setting stored on the card is replaced |
 | `RATES` | Mb/s the card may use, `"1,2,5.5,11"`, or one value for a fixed rate. Default: every rate the card supports (whatever is stored on the card is replaced) |
 | `WEPSAVE` | `"YES"` also stores the keys in the card's flash |
 | `VERBOSE` | `"YES"`, or `"PAUSE"` to hold the screen 10 s after loading |

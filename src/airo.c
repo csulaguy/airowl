@@ -261,6 +261,13 @@ int airo_init(AIRO *a)
         ratestr(now, cfg.rates);
         dlog("rates %sMb/s (stored on the card: %sMb/s)", now, was[0] ? was : (char *)"none ");
     }
+    {
+        static const char *ant[4] = { "card default", "right", "left", "both (diversity)" };
+        u8 want = a->antenna == 1 ? 1 : a->antenna == 2 ? 2 : 3;
+        dlog("antennas: receive %s, transmit %s (stored on the card); now %s", ant[cfg.rxDiversity & 3],
+             ant[cfg.txDiversity & 3], ant[want]);
+        cfg.rxDiversity = cfg.txDiversity = want;
+    }
     cfg.powerSaveMode = 0;                                    /* constantly awake */
     if (a->channel) cfg.channel = a->channel;
     if (a->txpower) cfg.txPower = a->txpower;

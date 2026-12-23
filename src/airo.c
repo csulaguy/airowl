@@ -157,6 +157,17 @@ static void ratestr(char *r, const u8 __far *rt)
     r[n] = 0;
 }
 
+/* the firmware takes a while to start after power-up/reset: keep asking for up to 'ms' */
+int airo_probe_wait(AIRO *a, u16 ms)
+{
+    int r = -2;
+    u16 t;
+    for (t = 0; t <= ms; t += 100) {
+        if ((r = airo_probe(a)) == 0) return 0;
+        delay_ms(100);
+    }
+    return r;
+}
 int airo_probe(AIRO *a)
 {
     u16 n, st;

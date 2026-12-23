@@ -2,6 +2,12 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.18
+- After configuring a window, the driver waits up to 2.5 s for the card's firmware to answer, not 0.1 s. Under IBM's
+  Card Services the card is powered up when the configuration is requested, so 0.14-0.17 never waited long enough.
+  The same applies in direct mode, where the first window (140h) used to "fail" for the same reason.
+- When the card doesn't answer, the log shows the probe result and the card's registers.
+
 ## 0.17
 - Under Card Services, a window where the card doesn't answer is given back and the next one from `IOBASE` is tried,
   as in direct mode. On a 755C the card never answers at 140h; 0.16 gave up there.

@@ -1,4 +1,4 @@
-AIROWL 0.17 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
+AIROWL 0.18 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
 =======================================================================
 
 With IBM's Card Services (PCMCIA.SYS) loaded it works through it like any PC Card driver, so

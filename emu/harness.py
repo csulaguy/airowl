@@ -53,7 +53,7 @@ class Card:
         s.bufs = {}; s.bap = {0: [0, 0], 2: [0, 0]}
         s.nextfid = 0x100; s.txfids = []; s.sent = []
         s.rxfid = 0; s.txcompl = 0; s.txalloc = 0
-        s.enabled = False; s.cor = 0
+        s.enabled = False; s.cor = 0; s.booting = 0; s.bootreads = 0
         cfg = bytearray(0xB0); struct.pack_into('<H', cfg, 0, 0xB0); cfg[10:16] = MAC
         cfg[16:18] = b'\x82\x84'                                     # stored rates: 1, 2 only
         cap = bytearray(0x80); struct.pack_into('<H', cap, 0, 0x80)
@@ -74,6 +74,7 @@ class Card:
     def buf(s, k):
         return s.bufs.setdefault(k, bytearray(4096))
     def command(s, c):
+        if s.booting: return                             # firmware still starting: commands are ignored
         s.status = c & 0xFF; s.resp = [0, 0, 0]
         cmd = c & 0xFF
         if cmd == 0x21:                                  # ACCESS
@@ -109,7 +110,9 @@ class Card:
         if off == 0x20: return s.rxfid
         if off == 0x22: return s.txalloc
         if off == 0x24: return s.txcompl
-        if off == 0x30: return s.ev
+        if off == 0x30:
+            if s.booting: s.booting -= 1; return 0
+            return s.ev
         if off == 0x32: return s.inten
         if off in (0x36, 0x38):
             k, o = s.bap[off - 0x36]; b = s.buf(k); s.bap[off - 0x36][1] += 2
@@ -187,6 +190,7 @@ class Env:
         mu.mem_map(0, 0x100000)
         load(drv, mu)
         s.pcic, s.card = PCIC(), Card()
+        s.card.bootreads = opts.get('bootreads', 0)      # EVSTAT reads before the firmware answers
         s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}; s.uv = []; s.uvfree = 0; s.ininit = False; s.ring0_in_init = 0; s.dosw_irq = 0; s.irqstack = []
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
         s.cs = opts.get('cs'); s.cs_async = opts.get('cs_async', False); s.cslog = []; s.cscb = None; s.chain = None
@@ -254,7 +258,7 @@ class Env:
             base = sl << 4
             if phys == MEMWIN and base <= addr < base + 4096:
                 o = addr - base
-                s.card.cor = (o, value)
+                s.card.cor = (o, value); s.card.booting = s.card.bootreads
 
     def lsl(s, mu, addr, size, ud):
         sp_now = mu.reg_read(UC_X86_REG_SP)
@@ -446,7 +450,7 @@ class Env:
                 if mask & (1 << n) and n not in s.taken: a[4] = n; s.cs_irq = n; return ok()
             return bad(0x1E)
         if fn == 0x30:                                   # RequestConfiguration
-            base = struct.unpack_from('<I', a, 8)[0]; s.card.cor = (base, a[0x0F])
+            base = struct.unpack_from('<I', a, 8)[0]; s.card.cor = (base, a[0x0F]); s.card.booting = s.card.bootreads   # powered up here
             s.pcic.r[sock][3] = 0x60 | (s.cs_irq if a[2] & 2 else 0); s.pcic.r[sock][2] = 0x90
             return ok()
         if fn == 0x1E: s.pcic.r[sock][3] = 0; return ok()
@@ -779,6 +783,10 @@ def cs_scenarios(drv):
     r, f = cs_tx(e, 9)
     check(e.cs_io == 0x280 and e.card.enabled and r == 0 and e.card.sent[-1] == f and e.cslog.count(0x30) == 2 and 0x1E in e.cslog,
           'card silent at 140h: configuration and window released, 280h used, transmit works')
+    # the firmware needs longer than one probe after Card Services powers the card up (a 755C)
+    e = cs_init(drv, [('IOBASE', '0x280,0x340')] + keys, {'cs': True, 'bootreads': 5000}); cs_bind(e)
+    r, f = cs_tx(e, 10)
+    check(e.cs_io == 0x280 and e.card.enabled and r == 0 and e.cslog.count(0x30) == 1, 'slow firmware start under Card Services: waits, first window 280h used')
     # not an Aironet
     global CIS
     save = CIS; CIS = CIS[:7] + [0x01, 0x01] + CIS[9:]
@@ -803,6 +811,8 @@ def scenarios(drv):
     check(e.status == 0x0100 and e.irq is None, 'no IRQ works at all -> polled')
     e = init_only(drv, [('IOBASE', '0x140, 0x280'), ('INTERRUPT', '15,3,0')], {'busy_io': (0x140,), 'wired': {3}})
     check(e.status == 0x0100 and e.pcic.iowin() == 0x280 and e.irq and e.irq[1] == 3, 'quoted lists "0x140, 0x280" / "15,3,0" -> 280h, IRQ 3')
+    e = init_only(drv, [('IOBASE', '0x140,0x280')], {'bootreads': 5000})
+    check(e.status == 0x0100 and e.pcic.iowin() == 0x140, 'direct mode, slow firmware start: waits for the card, first window 140h kept')
     e = init_only(drv, [('TXPOWER', 100)])
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 100, 'TXPOWER 100 written to the card')
     e = init_only(drv, [])

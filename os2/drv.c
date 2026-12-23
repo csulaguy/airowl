@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 17
+#define DRV_MINOR 18
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1070,7 +1070,7 @@ static int hw_init(void)
             p.iobase = b;
             pcic_configure(&p);
             a.io = b;
-            if ((r = airo_probe(&a)) == 0) { VL("I/O %Xh-%Xh: card answers", b, b + 63); break; }
+            if ((r = airo_probe_wait(&a, 2500)) == 0) { VL("I/O %Xh-%Xh: card answers", b, b + 63); break; }
             VL("I/O %Xh: card does not answer there (%d), skipped", b, r);
             pcic_iowin(&p, 0);
         }
@@ -1222,10 +1222,13 @@ static int cs_card_up(u16 sock)
                 continue;
             }
             cs_cfg_ok = 1;
-            delay_ms(10);
             a.io = cs_io.base1;
-            if (airo_probe(&a) == 0) { ok = 1; break; }
-            dlog("I/O %Xh: card does not answer there, trying the next window", a.io);
+            {
+                int r = airo_probe_wait(&a, 2500);   /* Card Services powers the card up here */
+                if (r == 0) { ok = 1; break; }
+                dlog("I/O %Xh: card does not answer there (%d, registers %04X %04X %04X), trying the next window", a.io, r,
+                     inw(a.io + A_COMMAND), inw(a.io + A_STATUS), inw(a.io + A_EVSTAT));
+            }
             cs_call(0xAF1E, cs_handle, &cs_cfg, 4); cs_cfg_ok = 0;
             cs_call(0xAF1B, cs_handle, &cs_io, sizeof(cs_io)); cs_io_ok = 0;
         }
@@ -1364,8 +1367,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.17 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.17 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.18 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.18 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

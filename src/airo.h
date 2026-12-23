@@ -184,6 +184,7 @@ int  airo_tx(AIRO *a, const u8 __far *hdr12, u16 len, const u8 __far *payload); 
 int  airo_tx_begin(AIRO *a, u16 total);  /* returns fid index or -1; total = whole frame length */
 void airo_tx_put(AIRO *a, const void __far *p, u16 n);   /* append (call with even n except last) */
 int  airo_tx_end(AIRO *a, int idx);
+int  airo_probe_wait(AIRO *a, u16 ms);
 u16  airo_events(AIRO *a);              /* EVSTAT & STATUS_INTS */
 u16  airo_txdone(AIRO *a, u16 ev);       /* returns the card's status word for a failed frame, else 0 */
 u16  airo_rx_len(AIRO *a);               /* start reading the pending RX frame: whole frame length, 0 = bad */

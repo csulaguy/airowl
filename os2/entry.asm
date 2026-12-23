@@ -34,14 +34,18 @@ _TEXT   segment word public use16 'CODE'
 strat_entry proc far
         push    ds
         push    es
-        pusha
+        push    fs
+        push    gs
+        pushad
         mov     ax, DGROUP
         mov     ds, ax
         push    es
         push    bx
         call    _strat_c
         add     sp, 4
-        popa
+        popad
+        pop     gs
+        pop     fs
         pop     es
         pop     ds
         retf
@@ -51,11 +55,15 @@ strat_entry endp
 _irq_entry proc far
         push    ds
         push    es
-        pusha
+        push    fs
+        push    gs
+        pushad
         mov     ax, DGROUP
         mov     ds, ax
         call    _irq_c
-        popa
+        popad
+        pop     gs
+        pop     fs
         pop     es
         pop     ds
         clc
@@ -65,11 +73,15 @@ _irq_entry endp
 _timer_entry proc far
         push    ds
         push    es
-        pusha
+        push    fs
+        push    gs
+        pushad
         mov     ax, DGROUP
         mov     ds, ax
         call    _timer_c
-        popa
+        popad
+        pop     gs
+        pop     fs
         pop     es
         pop     ds
         retf

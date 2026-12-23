@@ -1,4 +1,4 @@
-AIROWL 0.10 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
+AIROWL 0.11 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
 =======================================================================
 
 Sets the PC Card socket up itself (Intel 82365-compatible controller at 3E0h, as in the

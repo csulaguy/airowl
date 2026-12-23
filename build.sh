@@ -7,8 +7,9 @@ cd "$(dirname "$0")"
 mkdir -p out
 # DOS test program (small model)
 INCLUDE=$WATCOM/h wcl -q -bt=dos -ms -3 -oi -os -s -fo=out/ -fe=out/AIROTEST.EXE dos/airotest.c src/airo.c src/pcic.c src/util.c
-# OS/2 driver: compact model (far data pointers: SS != DS in kernel context), DS pinned to DGROUP, no runtime startup
-CF="-q -bt=os2 -mc -zu -zdp -s -3 -oi -os -zl -zls -we -i=$WATCOM/h/os21x -i=$WATCOM/h"
+# OS/2 driver: 286 code (a 16-bit driver must not touch FS/GS or the upper halves of the 32-bit registers:
+# -3 let Watcom use FS/GS as scratch far-pointer registers; the entry stubs now save FS/GS and all 32-bit registers too), compact model (far data pointers: SS != DS in kernel context), DS pinned to DGROUP, no runtime startup
+CF="-q -bt=os2 -mc -zu -zdp -s -2 -oi -os -zl -zls -we -i=$WATCOM/h/os21x -i=$WATCOM/h"
 for f in src/airo.c src/pcic.c src/util.c; do
   wcc $CF -fo=out/$(basename $f .c).obj $f
 done

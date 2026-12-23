@@ -61,6 +61,7 @@ class CsEnv(Env):
         for a_ in opts.get('rom', ()): mu.mem_write(a_, b'\x55\xAA' * 2048)
         s.romlist = opts.get('rom', ())
         s.attrw = []; s.cardcfg = 0; s.events = []; s.cstimer = None; s.blockticks = 0
+        s.ctxoff = None; s.armed = 0; s.semlog = []; s.lastesbx = None
         s.cis = list(opts.get('cis', CIS))
         mu.hook_add(UC_HOOK_MEM_READ, s.memr, begin=SEL_BASE << 4, end=((SEL_BASE + 0x400) << 4))
         mu.hook_add(UC_HOOK_MEM_READ, s.memr, begin=0xD0000, end=0xDFFFF)
@@ -125,6 +126,7 @@ class CsEnv(Env):
     def stub(s, mu, addr, size, ud):
         o = addr - (STUB_SEG << 4)
         if o == CB:                                      # a client callback
+            s.lastesbx = (mu.reg_read(UC_X86_REG_ES), mu.reg_read(UC_X86_REG_BX))
             s.events.append((mu.reg_read(UC_X86_REG_AX) & 0xFF, mu.reg_read(UC_X86_REG_CX), mu.reg_read(UC_X86_REG_DX),
                              mu.reg_read(UC_X86_REG_DS), mu.reg_read(UC_X86_REG_DI), mu.reg_read(UC_X86_REG_SI)))
             if s.cb_action: s.cb_action(s)
@@ -139,6 +141,14 @@ class CsEnv(Env):
                 s.out += t if mid == 1178 else '[message %d]' % mid
                 return s.retf()
             if dl == 0x1D and ds == CS_DATA: s.cstimer = mu.reg_read(UC_X86_REG_AX); return s.retf()
+            eax = mu.reg_read(UC_X86_REG_EAX)
+            if dl == 0x63:                               # AllocateCtxHook
+                s.ctxoff = eax & 0xFFFF; mu.reg_write(UC_X86_REG_EAX, 0x00C70001); return s.retf()
+            if dl == 0x65:                               # ArmCtxHook
+                assert mu.reg_read(UC_X86_REG_EBX) == 0x00C70001 and mu.reg_read(UC_X86_REG_ECX) == 0xFFFFFFFF
+                s.armed += 1; return s.retf()
+            if dl in (0x67, 0x68, 0x69):                 # Open/Close/PostEventSem
+                s.semlog.append((dl, eax)); return s.retf(cf=1 if dl == 0x67 and eax == 0xBAD else 0)
             if dl == 0x2E:
                 phys = (mu.reg_read(UC_X86_REG_AX) << 16) | mu.reg_read(UC_X86_REG_BX)
                 if 0xD0000 <= phys < 0xE0000:
@@ -192,6 +202,21 @@ class CsEnv(Env):
         hd = struct.unpack_from('<H', raw, 4 + 16 + 4 * 86 + 8 * 9)[0]
         lg = raw[4 + 16 + 4 * 86 + 8 * 9 + 2:][:4096]
         return st, raw, (lg[hd:] + lg[:hd]).replace(b'\0', b'').decode('latin1')
+
+    def ioctl(s, fn, args=b'', h=0, sem=0, cat=0x0D, ifn=0x4F, plen=None):
+        """Card Services through the IOCtl, as IBM's PC Card Director (EZPLAY2.DLL) calls it"""
+        rp = RP_SEG << 4; prm = 0x8C000; data = 0x8E000
+        s.mu.mem_write(prm, struct.pack('<HHIH', fn, h, sem, len(args) if plen is None else plen) + bytes(args) + b'\0' * 64)
+        s.mu.mem_write(data, b'\xEE\xEE')
+        s.mu.mem_write(rp, bytes([29, 0, 0x10]) + b'\0' * 26)
+        s.mu.mem_write(rp + 13, bytes([cat, ifn])); s.mu.mem_write(rp + 15, struct.pack('<HH', 0, prm >> 4))
+        s.mu.mem_write(rp + 19, struct.pack('<HH', 0, data >> 4))
+        s.call_far(CS_CODE, s.strat_off, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+        st = struct.unpack('<H', s.rd(rp + 3, 2))[0]
+        s.pr = s.rd(prm, 10 + len(args) + 64); s.pdata = s.rd(data, 2)
+        return st, struct.unpack_from('<H', s.pr, 0)[0], struct.unpack_from('<H', s.pr, 2)[0], s.pr[10:]
+    def run_ctx(s):
+        s.call_far(CS_CODE, s.ctxoff)
 
 def reg(e, attr=0x000C, mask=0x0180, ds=0x7777):
     return e.call(0x10, struct.pack('<HH4HH', attr, mask, 0x1111, ds, 0x3333, 0, 0x0201))
@@ -277,7 +302,7 @@ def standalone(airowl, owlcs):
     check(e.call(0x1F, io(0x340), h) == 0x1E and e.call(0x30, cfg, h) == 0x1D, 'while configured: RequestIO IN_USE, RequestConfiguration CONFIGURATION_LOCKED')
     check(e.call(0x1E, struct.pack('<HH', 1, 0), 0x5302) == 0x21, 'a bad client handle: BAD_HANDLE')
     st, raw, lgs = e.status()
-    check(st == 0x0100 and raw[0] == 0 and raw[1] == 2 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.2, 2 sockets')
+    check(st == 0x0100 and raw[0] == 0 and raw[1] == 3 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.3, 2 sockets')
 
     # suspend: the socket loses power behind our back
     e.attrw.clear(); e.pcic.r[1][2] = 0; e.pcic.r[1][3] = 0; e.pcic.r[1][6] = 0
@@ -356,6 +381,11 @@ def together(airowl, owlcs):
     check(r == 0 and e.card.sent and e.card.sent[-1] == f, 'transmit through the card')
     check(not e.regs_kept, 'Bind keeps the caller\'s registers %s' % e.regs_kept)
     check(e.late_setirq == 0, 'no SetIRQ after INIT')
+    st, r, c1, a_ = e.ioctl(0x0E, struct.pack('<HH', 1, 1))
+    st, r2, dx, a_ = e.ioctl(0x03, struct.pack('<HHH', 0x190, 0, 0) + b'\0' * 0x19E, h=c1)
+    no, nl, vo, vl = struct.unpack_from('<HHHH', a_, 12)
+    check(r == 0 and r2 == 0 and a_[no:no + nl - 1] == b'AIROWL Aironet 340/350 NDIS driver' and a_[vo:vo + vl - 1] == b'github.com/csulaguy/airowl',
+          'PC Card Director asks who uses socket 1: AIROWL answers with its name')
     # pull the card, put it back
     e.pcic.cardsock = None; e.tick(2)
     lg = H.cs_log(e)
@@ -390,12 +420,100 @@ def late_card(airowl, owlcs):
             check(r == 0 and e.card.sent and e.card.sent[-1] == f, 'transmit after the late insertion')
         check(e.late_setirq == 0 and e.irq and e.irq[1] == 15 and e.pcic.r[1][3] & 0x0F == 15, 'IRQ 15 hooked at INIT only, steered at insertion')
 
+def director(airowl, owlcs):
+    print('== PC Card Director (EZPLAY2.DLL) through the IOCtl')
+    e = CsEnv(airowl, owlcs); e.cb_action = None
+    check(e.init('OWLCS.SYS /V') == 0x0100 and e.ctxoff is not None, 'INIT allocates a context hook')
+    st, r, dx, a = e.ioctl(0x0B, struct.pack('<HHHHH', 0, 0, 0, 0, 0x200) + b'\0' * 0xCC)
+    check(st == 0x0100 and r == 0 and a[2:4] == b'CS' and struct.unpack_from('<H', a, 4)[0] == 2 and struct.unpack_from('<H', a, 8)[0] == 0x0210,
+          'GetCardServicesInfo: done, "CS", 2 sockets, level 2.10 (zero-based sockets for EZPLAY2)')
+    st, r, dx, a = e.ioctl(6, struct.pack('<HH', 0, 0), cat=0x0D, ifn=0x60, plen=0)
+    e.mu.mem_write(0x8C000, struct.pack('<HHH', 6, 0, 0)); e.ioctl  # parameter record is 6 bytes long
+    rp = RP_SEG << 4
+    e.mu.mem_write(0x8C000, struct.pack('<HHH', 6, 0, 0))
+    e.mu.mem_write(rp, bytes([29, 0, 0x10]) + b'\0' * 26); e.mu.mem_write(rp + 13, bytes([0x0D, 0x60]))
+    e.mu.mem_write(rp + 15, struct.pack('<HH', 0, 0x8C00)); e.mu.mem_write(rp + 19, struct.pack('<HH', 0, 0x8E00))
+    e.call_far(CS_CODE, e.strat_off, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+    st = struct.unpack('<H', e.rd(rp + 3, 2))[0]; p6 = struct.unpack('<HHH', e.rd(0x8C000, 6))
+    check(st == 0x0100 and p6 == (6, 2, 0xFFFF) and e.rd(0x8E000, 2) == b'\0\0', 'function 60h: 2 sockets, no boot socket (%s)' % (p6,))
+
+    # a driver (native client) has the card configured
+    r = reg(e); hd = e.dx; e.tick(); e.events.clear()
+    e.call(0x20, struct.pack('<HBBBBH', 1, 0, 0, 0, 0x10 | 0x20, 1 << 15), hd)
+    e.call(0x1F, struct.pack('<HHBBHBBB', 1, 0x100, 64, 0, 0, 0, 0, 0), hd)
+    e.call(0x30, struct.pack('<HHBBBBIBBBBB', 1, 2, 50, 0, 0, 2, 0x3E0, 0, 0, 0, 0x41, 1), hd)
+    check(e.cf == 0, 'a driver configures the card in socket 1')
+
+    # PC Card Director registers through the IOCtl with an event semaphore
+    st, r, h, a = e.ioctl(0x10, struct.pack('<HH4HH', 0x19, 0x00FF, 0, 0, 0, 0, 0x200), sem=0x8000ABCD)
+    check(st == 0x0100 and r == 0 and h == 0x5302 and e.semlog == [(0x67, 0x8000ABCD)], 'RegisterClient through the IOCtl: handle 5302, semaphore opened')
+    e.tick()
+    check(e.armed >= 1 and e.events == [], 'timer: context hook armed, no callback called for the IOCtl client')
+    e.run_ctx()
+    check(e.semlog[-1] == (0x69, 0x8000ABCD), 'context hook posts the semaphore')
+    evs = []
+    for _ in range(5):
+        st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBHBHHH', 13, 2, 1, h, 0, 0, 0, 0))
+        if r: break
+        evs.append((a[6], struct.unpack_from('<H', a, 7)[0]))
+    check(evs == [(0x40, 1), (0x82, 0)] and r == 0x19 and st == 0x8113, 'VendorSpecific 2,1: events CARD_INSERTION 1, REGISTRATION_COMPLETE, then empty (%s %02X)' % (evs, r))
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBBB', 6, 3, 4, 0, 0))
+    check(r == 0 and a[4] == 2 and a[5] == 2, 'VendorSpecific 3,4: 2 sockets, 2 built in')
+
+    # what's in the socket and who uses it
+    st, r, dx, a = e.ioctl(0x0C, struct.pack('<HHH', 1, 0, 0))
+    check(r == 0 and struct.unpack_from('<H', a, 2)[0] & 0x80, 'GetStatus socket 1: card detected')
+    st, r, dx, a = e.ioctl(0x04, struct.pack('<H', 1) + b'\0' * 35)
+    check(r == 0 and dx == hd and a[25] == 15 and struct.unpack_from('<H', a, 28)[0] == 0x100, 'GetConfigurationInfo: IRQ 15, I/O 100h, owner %04X in DX (as IBM\'s)' % dx)
+    st, r, c1, a = e.ioctl(0x0E, struct.pack('<HH', 1, 1))
+    st2, r2, c2, a = e.ioctl(0x2A, struct.pack('<HH', 1, 1), h=c1)
+    check(r == 0 and c1 == hd and r2 == 0x1F, 'GetFirstClient/GetNextClient socket 1: the driver, then NO_MORE_ITEMS')
+    st, r, dx, a = e.ioctl(0x03, struct.pack('<HHH', 0x190, 0, 0) + b'\0' * 0x19E, h=hd)
+    no, nl = struct.unpack_from('<HH', a, 12)
+    check(r == 0 and a[no:no + nl - 1] == b'Card Services client' and e.events and e.events[-1][0] == 0x14, 'GetClientInfo: CLIENT_INFO sent to the driver; it didn\'t answer, a plain entry')
+    def answer(env):
+        es, bx = env.lastesbx; b = (es << 4) + bx
+        nm = b'TESTDRV\0'
+        env.mu.mem_write(b + 2, struct.pack('<9H', 20 + len(nm), 0x000C, 0x100, 0x210, 0, 20, len(nm), 0, 0) + nm)
+    e.cb_action = answer
+    st, r, dx, a = e.ioctl(0x03, struct.pack('<HHH', 0x190, 0, 0) + b'\0' * 0x19E, h=hd)
+    e.cb_action = None
+    no, nl = struct.unpack_from('<HH', a, 12)
+    check(r == 0 and a[no:no + nl - 1] == b'TESTDRV', 'GetClientInfo: the driver\'s own answer (ES:BX = the record)')
+    st, r, dx, a = e.ioctl(0x37, struct.pack('<H', 1) + b'\0' * 11)
+    check(r == 0x1F, 'GetFirstWindow: none')
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBH', 0x1D, 0, 2, 1) + b'\0' * 23)
+    check(r == 0 and a[6 + 1] == 2 and a[6 + 2] == 2, 'VendorSpecific 0,2: IRQ and I/O requests on socket 1 succeeded')
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBB', 0x54, 0, 3) + b'\0' * 0x50)
+    check(r == 0 and a[4 + 15] == 0x80 and a[4 + 10] == 0 and a[20 + 0x10] == 0x80 and a[20 + 0x12] == 0 and a[20] == 0x80, 'VendorSpecific 0,3: IRQ 15 used, IRQ 10 free; D0000h (our CIS window) and C0000h used, D2000h free (%s)' % a[4:84].hex())
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBIIBBBB', 16, 1, 4, 0x11223344, 0x55667788, 1, 3, 1, 9), h=h)
+    st, r2, dx, a = e.ioctl(0x34, struct.pack('<HBB', 16, 1, 5) + b'\0' * 12)
+    check(r == 0 and r2 == 0 and struct.unpack_from('<II', a, 4) == (0x11223344, 0x55667788) and a[13] == 3, 'VendorSpecific 1,4 / 1,5: options kept')
+
+    # "stop the card": Director sends CARD_REMOVAL to the owner
+    e.events.clear()
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBHBHHHH', 15, 0, 1, hd, 0x05, 1, 0, 0, 0xFFFF))
+    check(r == 0 and e.events and e.events[-1][:2] == (0x05, 1), 'VendorSpecific 0,1: CARD_REMOVAL delivered to the driver')
+
+    # the card is pulled: Director hears about it
+    e.call(0x1E, struct.pack('<H', 1), hd); e.call(0x1B, struct.pack('<H', 1), hd); e.call(0x1C, struct.pack('<H', 1), hd)
+    n = len(e.semlog); e.pcic.cardsock = None; e.tick(3); e.run_ctx()
+    st, r, dx, a = e.ioctl(0x34, struct.pack('<HBBHBHHH', 13, 2, 1, h, 0, 0, 0, 0))
+    check(len(e.semlog) > n and e.semlog[-1][0] == 0x69 and r == 0 and (a[6], a[7]) == (0x05, 1), 'card pulled: semaphore posted, CARD_REMOVAL socket 1 in the ring')
+    st, r, dx, a = e.ioctl(0x02, b'', h=h)
+    check(r == 0 and e.semlog[-1] == (0x68, 0x8000ABCD), 'DeregisterClient through the IOCtl closes the semaphore')
+    st, r, dx, a = e.ioctl(0x10, struct.pack('<HH4HH', 0x19, 0xFF, 0, 0, 0, 0, 0x200), sem=0xBAD)
+    check(r != 0 and st == 0x8113, 'a semaphore that won\'t open: RegisterClient fails')
+    st, r, dx, a = e.ioctl(0x21, b'\0' * 13, h=hd)
+    check(r == 0x15, 'functions Director doesn\'t use are refused through the IOCtl')
+
 def main():
     airowl = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith('-') else 'out/AIROWLV.OS2'
     owlcs = 'out/OWLCS.SYS'
     standalone(airowl, owlcs)
     together(airowl, owlcs)
     late_card(airowl, owlcs)
+    director(airowl, owlcs)
     print('ALL PASSED' if not H.fails else '%d FAILED' % len(H.fails))
     return 1 if H.fails else 0
 

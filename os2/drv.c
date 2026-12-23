@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 22
+#define DRV_MINOR 23
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1294,10 +1294,23 @@ static void cs_card_down(void)
     dlog("card removed from socket %u", cs_sock);
 }
 
-void __cdecl cscb_c(u16 ev, u16 sock, u16 info)
+void __cdecl cscb_c(u16 ev, u16 sock, u16 info, u16 bx, u16 es)
 {
     u16 want = (p.sock & 0x80) ? (p.sock & 3) : 0xFFFF;
     (void)info;
+    if (ev == 0x14) {                   /* CLIENT_INFO: ES:BX = GetClientInfo's argument record */
+        static const char nm[] = "AIROWL Aironet 340/350 NDIS driver", vs[] = "github.com/csulaguy/airowl";
+        u8 __far *b = MK_FP(es, bx);
+        u16 mx = *(u16 __far *)b, need = 20 + sizeof(nm) + sizeof(vs);
+        if (!es || (*(u16 __far *)(b + 4) & 0xFF00) || mx < need) return;
+        *(u16 __far *)(b + 2) = need; *(u16 __far *)(b + 4) = 0x000C;
+        *(u16 __far *)(b + 6) = (DRV_MAJOR << 8) | DRV_MINOR; *(u16 __far *)(b + 8) = 0x0210;
+        *(u16 __far *)(b + 10) = ((2026 - 1980) << 9) | (12 << 5) | 23;
+        *(u16 __far *)(b + 12) = 20; *(u16 __far *)(b + 14) = sizeof(nm);
+        *(u16 __far *)(b + 16) = 20 + sizeof(nm); *(u16 __far *)(b + 18) = sizeof(vs);
+        fmemcpy(b + 20, nm, sizeof(nm)); fmemcpy(b + 20 + sizeof(nm), vs, sizeof(vs));
+        return;
+    }
     if (verbose) dlog("  CS event %02X, socket %u, info %04X%s", ev, sock, info,
                                 ev == 0x40 ? (char *)" (insertion)" : ev == 0x05 ? (char *)" (removal)" :
                                 ev == 0x82 ? (char *)" (registration complete)" : (char *)"");
@@ -1392,8 +1405,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.22 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.22 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.23 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.23 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

@@ -2,6 +2,15 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.23, OWLCS 0.3
+- OWLCS: IBM's PC Card Director (EZPLAY2.DLL) works. Card Services through the `PCMCIA$` IOCtl (category 0Dh,
+  function 4Fh; 60h), clients registered that way get their events through an event semaphore (posted from a context
+  hook), GetFirstClient/GetNextClient, GetClientInfo (asks the driver with CLIENT_INFO), GetFirstWindow/GetNextWindow,
+  and IBM's VendorSpecific subfunctions Director uses (0,1 send an event; 0,2 a socket's resource record; 0,3 the
+  resource map; 1,4/1,5 options; 2,1 next event; 3,4 socket counts). GetConfigurationInfo through the IOCtl gives the
+  owner in DX, as IBM's does (Director sends CARD_REMOVAL to it to stop a card).
+- AIROWL answers CLIENT_INFO, so PC Card Director shows its name for the socket.
+
 ## 0.22, OWLCS 0.2
 - Under Card Services the interrupt handler is hooked at INIT, as in direct mode, and Card Services is only asked
   to steer that IRQ. Hooking it from Bind (0.14-0.21) made the kernel trap at the first interrupt, on our own data

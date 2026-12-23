@@ -136,6 +136,8 @@ _cs_cb_entry proc far
         push    fs
         push    gs
         pushad
+        push    es
+        push    bx
         mov     bx, DGROUP
         mov     ds, bx
         xor     ah, ah
@@ -143,7 +145,7 @@ _cs_cb_entry proc far
         push    cx
         push    ax
         call    _cscb_c
-        add     sp, 6
+        add     sp, 10
         popad
         pop     gs
         pop     fs

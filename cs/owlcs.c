@@ -20,7 +20,7 @@
 #include "../src/plat.h"
 
 #define VER_MAJOR 0
-#define VER_MINOR 2
+#define VER_MINOR 3
 
 #define MAXSOCK 4
 #define MAXCLI  8
@@ -95,6 +95,7 @@ typedef struct {
     u8  gdtok;
     u8 __far *uv;                       /* ring-3 view during INIT */
     u16 curpage; u8 curcommon, curvalid;
+    u8  diag[23];                       /* IBM's resource record (VendorSpecific 0,2): what the last requests got */
 } Sock;
 
 typedef struct {
@@ -102,6 +103,10 @@ typedef struct {
     u16 attr, mask;
     u16 cdata[4];
     u16 cboff, cbsel;
+    /* clients registered through the IOCtl (PC Card Director): events go to a ring and an event semaphore */
+    u8  ioc, pend, rh, rt;
+    u32 sem;
+    u8  ring[16][2];
 } Client;
 
 static Sock sk[MAXSOCK];
@@ -124,7 +129,16 @@ static const u16 ioexcl[][2] = {
 /* ---------------------------------------------------------------- kernel interface */
 void __far *DevHlp;
 extern void __cdecl __far timer_entry(void);
-extern void __cdecl cb_call(u16 off, u16 sel, u16 ev, u16 sock, u16 info, u16 di, u16 ds, u16 si);
+extern u16 __cdecl cb_call(u16 off, u16 sel, u16 ev, u16 sock, u16 info, u16 di, u16 ds, u16 si, u16 bx, u16 es);
+extern u32 __cdecl dh_ctxalloc(void);
+extern void __cdecl dh_ctxarm(u32 hook);
+extern int __cdecl dh_sem(u16 fn, u32 sem);
+#define SEM_OPEN  0x67
+#define SEM_CLOSE 0x68
+#define SEM_POST  0x69
+static u32 ctxhook, reg_sem;
+static int dh_verifyaccess(void __far *p, u16 len, u16 write);
+static u8 settings[12]; static u16 settings_dx;     /* VendorSpecific 1,4 / 1,5 (PC Card Director's options) */
 
 static void CLI(void);
 #pragma aux CLI = "cli"
@@ -548,8 +562,22 @@ static void deliver(void)
         qh = (qh + 1) & 31;
         popf(f);
         if (!cl[c].used) continue;
-        cb_call(cl[c].cboff, cl[c].cbsel, ev, so, info, cl[c].cdata[0], cl[c].cdata[1], cl[c].cdata[2]);
+        if (cl[c].ioc) {
+            u8 n = (cl[c].rt + 1) & 15;
+            if (n != cl[c].rh) { cl[c].ring[cl[c].rt][0] = ev; cl[c].ring[cl[c].rt][1] = so; cl[c].rt = n; }
+            cl[c].pend = 1;
+            if (ctxhook) dh_ctxarm(ctxhook);
+            continue;
+        }
+        cb_call(cl[c].cboff, cl[c].cbsel, ev, so, info, cl[c].cdata[0], cl[c].cdata[1], cl[c].cdata[2], 0, 0);
     }
+}
+
+void __cdecl ctx_c(void)
+{
+    u8 c;
+    for (c = 0; c < MAXCLI; c++)
+        if (cl[c].used && cl[c].ioc && cl[c].pend) { cl[c].pend = 0; if (cl[c].sem) dh_sem(SEM_POST, cl[c].sem); }
 }
 
 /* ---------------------------------------------------------------- configuration on the card */
@@ -628,6 +656,7 @@ static void card_gone(u8 s)
     u8 w;
     power_off(s);
     k->state = S_EMPTY; k->resuming = 0;
+    fmemset(k->diag, 0, sizeof(k->diag));
     for (w = 0; w < NWIN; w++) k->win[w].attr &= ~0x04;
     lg(1, "socket %u: card removed", s);
     broadcast(EV_CARD_REMOVAL, s);
@@ -810,7 +839,9 @@ static const char *fnname(u8 fn)
     case 0x22: return "RequestSocketMask"; case 0x27: return "ModifyConfiguration"; case 0x2B: return "ValidateCIS";
     case 0x2C: return "RequestExclusive"; case 0x2D: return "ReleaseExclusive"; case 0x2E: return "GetEventMask";
     case 0x2F: return "ReleaseSocketMask"; case 0x30: return "RequestConfiguration"; case 0x31: return "SetEventMask";
-    case 0x36: return "AccessConfigurationRegister";
+    case 0x36: return "AccessConfigurationRegister"; case 0x03: return "GetClientInfo"; case 0x0E: return "GetFirstClient";
+    case 0x2A: return "GetNextClient"; case 0x37: return "GetFirstWindow"; case 0x38: return "GetNextWindow";
+    case 0x34: return "VendorSpecific";
     }
     return 0;
 }
@@ -840,6 +871,7 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
         cl[c].attr = ARG16(0); cl[c].mask = ARG16(2);
         for (i = 0; i < 4; i++) cl[c].cdata[i] = ARG16(4 + 2 * i);
         cl[c].cboff = si; cl[c].cbsel = di;
+        if (!si && !di) { cl[c].ioc = 1; cl[c].sem = reg_sem; }   /* through the IOCtl: events to a ring */
         cl[c].used = 1;
         for (s = 0; s < nsock; s++) {
             sk[s].sockmask[c] = 0;
@@ -924,6 +956,7 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
         if (k->ioown) return CS_IN_USE;
         if (k->cfgown) return CS_CONFIG_LOCKED;
         b1 = ARG16(2); b2 = ARG16(6);
+        k->diag[2] = 1; *(u32 *)&k->diag[6] = b1; *(u32 *)&k->diag[10] = ARG8(4);
         if (ARG8(4)) {
             if (b1) { if (!io_ok(s, b1, ARG8(4))) return CS_IN_USE; }
             else if (!(b1 = io_find(s, ARG8(4), ARG8(10)))) return CS_OUT_OF_RESOURCE;
@@ -935,6 +968,7 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
         }
         k->io[1] = b2; k->ion[1] = ARG8(8); k->ioattr[1] = ARG8(9); k->iolines = ARG8(10);
         ARG16(2) = b1; ARG16(6) = b2;
+        k->diag[2] = 2; *(u32 *)&k->diag[6] = 0; *(u32 *)&k->diag[10] = 0;
         lg(1, "socket %u: I/O %Xh (%u ports)%s to client %04X", s, b1, ARG8(4), in_iopool(b1, ARG8(4)) ? (char *)"" : (char *)" (outside the pool, asked for)", dx);
         return CS_SUCCESS;
     }
@@ -955,7 +989,12 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
         if (k->irqown) return CS_IN_USE;
         if (k->cfgown) return CS_CONFIG_LOCKED;
         mask = (ARG8(5) & 0x10) ? ARG16(6) : (1u << (ARG8(5) & 0x0F));
-        if (!(n = irq_find(mask))) return CS_IN_USE;
+        if (!(n = irq_find(mask))) {
+            for (n = 0; n < 16 && !(mask & (1u << n)); n++) ;
+            k->diag[1] = 1; k->diag[5] = n;
+            return CS_IN_USE;
+        }
+        k->diag[1] = 2; k->diag[5] = 0;
         k->irq = n; k->irqown = (u8)c; k->irqinfo = ARG8(5);
         ARG8(4) = n;
         lg(1, "socket %u: IRQ %u to client %04X", s, n, dx);
@@ -1018,11 +1057,13 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
         if (w == NWIN) return CS_OUT_OF_RESOURCE;
         size = ARG32(8) ? (ARG32(8) + 4095) & ~4095UL : 4096;
         base = ARG32(4);
+        k->diag[3] = 1; *(u32 *)&k->diag[14] = base; *(u32 *)&k->diag[18] = size;
         if (base) {
             u32 o;
             if (base & 4095) return CS_BAD_BASE;
             for (o = 0; o < size; o += 4096) if (!mem_page_free(base + o)) return CS_IN_USE;
         } else if (!(base = mem_find(size))) return CS_OUT_OF_RESOURCE;
+        k->diag[3] = 2; *(u32 *)&k->diag[14] = 0; *(u32 *)&k->diag[18] = 0;
         k->win[w].own = (u8)c; k->win[w].attr = (u8)ARG16(2); k->win[w].base = base; k->win[w].size = size; k->win[w].cardoff = 0;
         setwin(s, (u8)(1 << w), 0);
         restore_windows(s);
@@ -1080,8 +1121,188 @@ static u16 cs_fn(u8 fn, u16 dx, u16 cx, u8 __far *a, u16 si, u16 di)
     case 0x2D:                                      /* ReleaseExclusive */
         CLIENT();
         return CS_SUCCESS;
+    case 0x0E: case 0x2A: {                         /* GetFirstClient, GetNextClient: handle in DX */
+        NEED(4);
+        SOCK();
+        if (fn == 0x0E) i = 0;
+        else { CLIENT(); i = c; }
+        for (; i < MAXCLI; i++) {
+            u8 n = (u8)(i + 1);
+            if (!cl[i].used || cl[i].ioc) continue;
+            if ((ARG16(2) & 1) && k->cfgown != n && k->ioown != n && k->irqown != n && !k->sockmask[i]
+                && k->win[0].own != n && k->win[1].own != n && k->win[2].own != n && k->win[3].own != n) continue;
+            ret_dx = 0x5300 | n;
+            return CS_SUCCESS;
+        }
+        return CS_NO_MORE_ITEMS;
+    }
+    case 0x37: case 0x38: {                         /* GetFirstWindow, GetNextWindow: window handle in DX */
+        NEED(13);
+        if (fn == 0x37) { SOCK(); w = 0; }
+        else {
+            if ((dx >> 8) != 0x57 || ((dx >> 4) & 0x0F) >= nsock) return CS_BAD_HANDLE;
+            s = (u8)((dx >> 4) & 0x0F); k = &sk[s]; w = (u8)((dx & 0x0F) + 1);
+        }
+        for (; w < NWIN; w++) {
+            if (!k->win[w].own) continue;
+            ARG16(0) = s; ARG16(2) = k->win[w].attr | 0x01;
+            ARG32(4) = k->win[w].base; ARG32(8) = k->win[w].size; ARG8(12) = 0;
+            ret_dx = 0x5700 | (s << 4) | w;
+            return CS_SUCCESS;
+        }
+        return CS_NO_MORE_ITEMS;
+    }
+    case 0x03: {                                    /* GetClientInfo: the client answers (CLIENT_INFO event) */
+        static const char gen[] = "Card Services client";
+        u16 mx;
+        NEED(6);
+        CLIENT();
+        if (ARG16(4) & 0xFF00) return CS_BAD_ARGS;  /* subfunction 0 only */
+        mx = ARG16(0) < len ? ARG16(0) : len;
+        ARG16(2) = 0;
+        if (!cl[c - 1].ioc && cl[c - 1].cbsel)
+            cb_call(cl[c - 1].cboff, cl[c - 1].cbsel, 0x14, 0, 0, cl[c - 1].cdata[0], cl[c - 1].cdata[1], cl[c - 1].cdata[2],
+                    FP_OFF(a), FP_SEG(a));
+        if (ARG16(2) < 20 || ARG16(2) > mx) {       /* it didn't: a plain entry */
+            if (mx < 20 + sizeof(gen)) return CS_BAD_ARG_LENGTH;
+            ARG16(2) = 20 + sizeof(gen); ARG16(4) = cl[c - 1].attr;
+            ARG16(6) = 0x0100; ARG16(8) = 0x0210; ARG16(10) = 0;
+            ARG16(12) = 20; ARG16(14) = sizeof(gen); ARG16(16) = 20 + sizeof(gen) - 1; ARG16(18) = 1;
+            fmemcpy(a + 20, gen, sizeof(gen));
+        }
+        return CS_SUCCESS;
+    }
     }
     return CS_UNSUPPORTED;
+}
+
+/* ---------------------------------------------------------------- IBM's VendorSpecific calls (PC Card Director) */
+static u16 vendor(u16 dx, u16 len, u8 __far *a)
+{
+    u16 c, i;
+    u8 s;
+    Sock *k;
+    NEED(4);
+    if (ARG16(0) < len) len = ARG16(0);             /* the first word is the record's length */
+    switch ((ARG8(2) << 8) | ARG8(3)) {
+    case 0x0001: {                                  /* send an event to one client */
+        NEED(15);
+        if (!(c = client(ARG16(4)))) return CS_BAD_HANDLE;
+        if (ARG16(7) >= nsock) return CS_BAD_SOCKET;
+        s = (u8)ARG16(7);
+        if (ARG16(13) != 0xFFFF && !((cl[c - 1].mask | sk[s].sockmask[c - 1]) & ARG16(13))) return CS_UNSUPPORTED;
+        lg(1, "event %02X for socket %u sent to client %04X (PC Card Director)", ARG8(6), s, ARG16(4));
+        if (cl[c - 1].ioc) { post((u8)(c - 1), ARG8(6), s, ARG16(9)); return CS_SUCCESS; }
+        return cb_call(cl[c - 1].cboff, cl[c - 1].cbsel, ARG8(6), s, ARG16(9), cl[c - 1].cdata[0], cl[c - 1].cdata[1],
+                       cl[c - 1].cdata[2], ARG16(11), 0);
+    }
+    case 0x0002:                                    /* the socket's resource record */
+        NEED(0x1D);
+        if (ARG16(4) >= nsock) return CS_BAD_SOCKET;
+        fmemcpy(a + 6, sk[ARG16(4)].diag, 23);
+        return CS_SUCCESS;
+    case 0x0003: {                                  /* resource map: IRQs 0-15, 4 KB pages C0000h-FFFFFh */
+        u32 p;
+        NEED(0x54);
+        for (i = 0; i < 16; i++) a[4 + i] = i == 2 || irq_busy((u8)i, 0) ? 0x80 : 0;
+        for (i = 0, p = 0xC0000UL; i < 64; i++, p += 4096)
+            a[20 + i] = p >= ((u32)memlo << 4) && p <= ((u32)memhi << 4) && mem_page_free(p) ? 0 : 0x80;
+        return CS_SUCCESS;
+    }
+    case 0x0101:                                    /* socket flags */
+        NEED(10);
+        if (ARG16(4) >= nsock) return CS_BAD_SOCKET;
+        if (ARG16(6)) return CS_BAD_ARGS;
+        ARG16(8) = 0; ARG16(6) = 0x594D;
+        return CS_SUCCESS;
+    case 0x0104:                                    /* set the options */
+        NEED(16);
+        if (!client(dx)) return CS_BAD_HANDLE;
+        if (ARG8(12) & 1) {
+            if (!(ARG8(13) & 3)) return CS_BAD_ARGS;
+            fmemcpy(settings, a + 4, 12); settings[8] &= 2; settings[10] &= 3; settings_dx = dx;
+        }
+        return CS_SUCCESS;
+    case 0x0105:                                    /* read the options */
+        NEED(16);
+        fmemcpy(a + 4, settings, 12);
+        ret_dx = settings_dx;
+        return CS_SUCCESS;
+    case 0x0201:                                    /* next event for an IOCtl client */
+        NEED(13);
+        if (!(c = client(ARG16(4))) || !cl[c - 1].ioc) return CS_BAD_HANDLE;
+        {
+            Client *t = &cl[c - 1];
+            u16 f = pushf_cli();
+            if (t->rh == t->rt) { popf(f); return 0x19; }
+            ARG16(9) = 0; ARG16(11) = 0;
+            ARG8(6) = t->ring[t->rh][0]; ARG16(7) = t->ring[t->rh][1];
+            t->rh = (t->rh + 1) & 15;
+            popf(f);
+        }
+        return CS_SUCCESS;
+    case 0x0304:                                    /* socket counts: all, built in */
+        NEED(6);
+        ARG8(4) = nsock; ARG8(5) = nsock;
+        return CS_SUCCESS;
+    }
+    (void)k;
+    return CS_UNSUPPORTED;
+}
+
+/* ---------------------------------------------------------------- Card Services through the IOCtl (category 0Dh) */
+static u16 ioctl_cs(u8 __far *rp)
+{
+    u8 __far *p = *(u8 __far * __far *)(rp + 15);
+    u16 fn, h, len, r, c;
+    u32 sem;
+    if (rp[14] == 0x60 || rp[14] == 0x61) {         /* 60h: socket count, boot socket (none here) */
+        u16 __far *d = *(u16 __far * __far *)(rp + 19);
+        if (dh_verifyaccess(p, 6, 1) || dh_verifyaccess(d, 2, 1)) return 0x8103;
+        if (*(u16 __far *)p != 6) r = 3;
+        else if (rp[14] == 0x61) r = 7;
+        else { ((u16 __far *)p)[1] = nsock; ((u16 __far *)p)[2] = 0xFFFF; r = 0; }
+        *d = r;
+        return r ? 0x8113 : 0x0100;
+    }
+    if (rp[14] != 0x4F) return 0x8103;
+    if (dh_verifyaccess(p, 10, 1)) return 0x8103;
+    fn = ((u16 __far *)p)[0]; h = ((u16 __far *)p)[1]; sem = *(u32 __far *)(p + 4); len = ((u16 __far *)p)[4];
+    if (len > 0x400 || dh_verifyaccess(p, 10 + len, 1)) return 0x8103;
+    ret_dx = h;
+    switch (fn) {
+    case 0x10:
+        if (sem && dh_sem(SEM_OPEN, sem)) { r = CS_BAD_HANDLE; break; }
+        reg_sem = sem;
+        r = cs_fn(0x10, h, len, p + 10, 0, 0);
+        reg_sem = 0;
+        if (r && sem) dh_sem(SEM_CLOSE, sem);
+        break;
+    case 0x02:
+        c = client(h);
+        sem = c && cl[c - 1].ioc ? cl[c - 1].sem : 0;
+        r = cs_fn(0x02, h, len, p + 10, 0, 0);
+        if (!r && sem) dh_sem(SEM_CLOSE, sem);
+        break;
+    case 0x34:
+        r = vendor(h, len, p + 10);
+        break;
+    case 0x04:
+        r = cs_fn(0x04, h, len, p + 10, 0, 0);
+        if (!r) { u8 s = (u8)*(u16 __far *)(p + 10); ret_dx = sk[s].cfgown ? 0x5300 | sk[s].cfgown : 0; }   /* IBM: owner in DX */
+        break;
+    case 0x0B: case 0x0C: case 0x07: case 0x0A: case 0x0D: case 0x0E: case 0x2A: case 0x03: case 0x37: case 0x38:
+        r = cs_fn((u8)fn, h, len, p + 10, 0, 0);
+        break;
+    default:
+        r = CS_UNSUPPORTED;
+    }
+    if (r && fn != 0x07 && fn != 0x0A && !(fn == 0x34 && r == 0x19)) {
+        const char *nm = fnname((u8)fn);
+        lg(1, "IOCtl %s %04X: status %02X", nm ? nm : "function", fn | 0xAF00, r);
+    }
+    ((u16 __far *)p)[0] = r; ((u16 __far *)p)[1] = ret_dx;
+    return r ? 0x8113 : 0x0100;
 }
 
 u16 __cdecl cs_main(u16 si, u16 di, u16 ax, u16 dx, u16 cx, u8 __far *a)
@@ -1270,7 +1491,7 @@ static u16 init(u8 __far *rp)
 
     DevHlp = *(void __far * __far *)(rp + 14);
     parse(*(const char __far * __far *)(rp + 18));
-    say("\r\nOWLCS 0.2 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
+    say("\r\nOWLCS 0.3 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
 
     id = rd(0, R_IDENT);
     ctlid = id;
@@ -1303,6 +1524,7 @@ static u16 init(u8 __far *rp)
          irqpool[2], irqpool[3], memlo, memhi);
     unmap_ring3();
     if (dh_settimer(FP_OFF(timer_entry))) LOG("warning: no timer, insertions and removals won't be seen");
+    if (!(ctxhook = dh_ctxalloc())) VLOG("no context hook: PC Card Director won't hear about insertions");
     initmode = 0;
 
     _asm { mov ax, cs
@@ -1325,6 +1547,7 @@ void __cdecl strat_c(u8 __far *rp)
     case 0x0D: case 0x0E: case 0x1F: break;         /* open, close, init complete */
     case 0x10: {                                    /* generic IOCtl */
         Stat __far *d = *(Stat __far * __far *)(rp + 19);
+        if (rp[13] == 0x0D) { st = ioctl_cs(rp); break; }   /* Card Services for ring 3 (IBM's PC Card Director) */
         if (rp[13] != 0x92 || rp[14] != 1) { st = 0x8103; break; }
         if (dh_verifyaccess(d, sizeof(Stat), 1)) { st = 0x8103; break; }
         stat_fill(d);

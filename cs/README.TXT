@@ -1,4 +1,4 @@
-OWLCS 0.2 - PC Card Services for OS/2 on 82365-type sockets
+OWLCS 0.3 - PC Card Services for OS/2 on 82365-type sockets
 ================================================================
 
 OWLCS.SYS takes the place of IBM's PCMCIA.SYS (Card Services) and IBM2SS01.SYS
@@ -44,9 +44,18 @@ Options (all optional):
 CSSTAT.EXE shows the sockets, the cards, which driver has which I/O range,
 IRQ and window, and OWLCS's log:   CSSTAT /LOG
 
-Not done yet: memory-card functions (OpenMemory, ReadMemory and the other MTD
-calls), so SRAM and flash memory cards don't work; GetFirstClient and
-GetNextClient; 3.3 V cards (these sockets are 5 V only); and the PCMCIA$
-IOCtls IBM's own utilities use.
+IBM's PC Card Director (EZPLAY2.DLL, in the "PC Card Director" folder) works
+with OWLCS: it calls Card Services through the PCMCIA$ IOCtl (category 0Dh,
+functions 4Fh and 60h), registers with an event semaphore, lists the drivers
+using each socket (GetFirstClient, GetNextClient, GetClientInfo), and uses
+IBM's private VendorSpecific calls (events, socket counts, resource map, the
+resource record of a socket, its options). OWLCS answers all of them. Its Auto
+Configurator utility needs AUTODRV2.SYS loaded and its ATA mount utility needs
+PCMSSDIF.SYS loaded: those talk to their own drivers, not to Card Services.
 
-Status: tested in the emulator (emu/csemu.py), not yet on hardware.
+Not done yet: memory-card functions (OpenMemory, ReadMemory and the other MTD
+calls), so SRAM and flash memory cards don't work; 3.3 V cards (these sockets
+are 5 V only); the beeps PC Card Director can set up (kept, not played).
+
+Status: the card works with OWLCS on a ThinkPad 755C (AIROWL 0.21); PC Card
+Director support is tested in the emulator (emu/csemu.py), not yet on hardware.

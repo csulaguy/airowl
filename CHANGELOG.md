@@ -1,0 +1,41 @@
+# Changelog
+
+Only 0.9 is in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+
+## 0.9 (2026-12-23): first version working on hardware (tag `v0.9`)
+- Any non-zero NDIS buffer pointer type is a virtual pointer, as in IBM's CISCOPCM. OS/2 TCP/IP's buffers had been mapped
+  as physical addresses, so every frame sent was garbage of the right length. Ping and internet now work on a ThinkPad 755CX.
+- The log records the transmit descriptors (immediate length, block types and lengths).
+
+## 0.8
+- Accepts `DriverName = AIROWL` as well as `AIROWL$`.
+
+## 0.7
+- Card interrupts are enabled only after INIT has finished. The logger never writes to the screen from interrupt context.
+  0.6 trapped (DosWrite from the IRQ handler during the `LINKWAIT`/`PAUSE` wait at boot).
+
+## 0.6
+- The packet trace includes a hex dump (transmitted frames, and received frames addressed to us, ARP and DHCP). The log is now 8 KB.
+
+## 0.5
+- Transmit failures reported by the card are counted and logged with the card's status word. Packet trace and a
+  filtered-frame counter added.
+- AIROTEST `/ARP=ip /MYIP=ip`.
+
+## 0.4
+- The adapter is open from Bind, and the default filter is directed + broadcast. Received frames had been dropped if the
+  protocol never sent OpenAdapter.
+- The real channel is read from the actual configuration (the status record says 0 in infrastructure mode). Signal now comes
+  through the card's RSSI table, with noise and SNR shown.
+- `TXPOWER` is checked against the levels the card offers.
+
+## 0.3
+- INIT maps attribute memory with PhysToUVirt. INIT runs at ring 3, where the GDT selectors trapped (c0000005).
+
+## 0.2
+- `VERBOSE` / `AIROWLV.OS2`, `LINKWAIT`.
+- `IOBASE`, `INTERRUPT` and `MEMWINDOW` lists and `AUTO`, with live tests: busy ports are skipped, and an IRQ must deliver a test
+  interrupt. If no IRQ works, the driver falls back to polled mode.
+
+## 0.1
+- First build: socket setup without Card Services, IRQ or polled, WEP, NDIS 2.0.1 MAC, AIROTEST, AIROSTAT, emulator harness.

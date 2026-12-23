@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 8
+#define DRV_MINOR 9
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -564,7 +564,7 @@ static u16 NDIS_PASCAL __loadds GenReq(u16 protid, u16 handle, u16 p1, u32 p2, u
 
 static void __far *blkptr(DataBlk __far *b, u16 sel)
 {
-    if (b->ptrtype == 1) return b->ptr;
+    if (b->ptrtype != 0) return b->ptr;            /* as IBM's CISCOPCM: 0 = physical, anything else = virtual */
     if (dh_phys2gdt((u32)b->ptr, b->len, sel)) return 0;
     return MK_FP(sel, 0);
 }
@@ -598,7 +598,13 @@ static u16 NDIS_PASCAL __loadds TxChain(u16 protid, u16 handle, void __far *txd,
         return NDIS_OUT_OF_RESOURCE;
     }
     popf(f);
-    if (ntrace_tx < 12) { ntrace_tx++; trace("tx", txbuf, total); }
+    if (ntrace_tx < 12) {
+        ntrace_tx++;
+        dlog("tx desc: immed %u, %u blocks, types %u %u %u, lens %u %u %u", t->immedlen, t->count,
+             t->blk[0].ptrtype, t->count > 1 ? t->blk[1].ptrtype : 0, t->count > 2 ? t->blk[2].ptrtype : 0,
+             t->blk[0].len, t->count > 1 ? t->blk[1].len : 0, t->count > 2 ? t->blk[2].len : 0);
+        trace("tx", txbuf, total);
+    }
     cnt.tx++;
     cnt.txbytes += total;
     mss.MssFS++;
@@ -1027,8 +1033,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.8 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.8 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.9 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.9 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

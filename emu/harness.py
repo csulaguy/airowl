@@ -478,6 +478,12 @@ def main():
         mu.mem_write(tx, desc)
         r = e.pascal(txchain, (9, 2), (0x77, 2), ((BUF_SEG << 16), 4), (0, 2))
         check(r == 0 and e.card.sent and e.card.sent[-1] == frame, 'TransmitChain sends the frame (%d bytes, odd length)' % len(frame))
+        # pointer type 2 (seen from OS/2 TCP/IP): a virtual pointer, as CISCOPCM treats any non-zero type
+        f2 = bytes.fromhex('ffffffffffff') + MAC + b'\x08\x06' + bytes(range(50, 78))
+        mu.mem_write(tx + 0x300, f2)
+        mu.mem_write(tx, struct.pack('<HIH', 0, 0, 1) + struct.pack('<BBHI', 2, 0, len(f2), (BUF_SEG << 16) | 0x300))
+        r = e.pascal(txchain, (9, 2), (0x78, 2), ((BUF_SEG << 16), 4), (0, 2))
+        check(r == 0 and e.card.sent[-1] == f2, 'pointer type 2 block used as a virtual pointer')
         # receive through the interrupt path (or the timer in polled mode)
         rx = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes(range(100))
         e.card.inject(rx)

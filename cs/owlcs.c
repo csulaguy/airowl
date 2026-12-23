@@ -20,7 +20,7 @@
 #include "../src/plat.h"
 
 #define VER_MAJOR 0
-#define VER_MINOR 1
+#define VER_MINOR 2
 
 #define MAXSOCK 4
 #define MAXCLI  8
@@ -730,21 +730,22 @@ static u16 io_find(u8 s, u16 n, u8 lines)
     return 0;
 }
 
-static int irq_busy(u8 n)
+static int irq_busy(u8 n, int asked)
 {
     u8 s;
+    for (s = 0; s < nsock; s++) if (sk[s].irqown && sk[s].irq == n) return 1;
+    if (asked) return 0;            /* asked for by number: the client may well have hooked it already */
     if (n < 8) { if (!(inb(0x21) & (1 << n))) return 1; }        /* unmasked: some driver has it */
     else if (!(inb(0xA1) & (1 << (n - 8)))) return 1;
-    for (s = 0; s < nsock; s++) if (sk[s].irqown && sk[s].irq == n) return 1;
     return 0;
 }
 
 static u8 irq_find(u16 mask)
 {
     u8 i, n;
-    for (i = 0; i < nirqpool; i++) { n = irqpool[i]; if ((mask & (1 << n)) && !irq_busy(n)) return n; }
-    for (n = 3; n < 16; n++)        /* asked for one outside the pool explicitly */
-        if (mask == (1u << n) && n != 8 && n != 13 && n != 14 && n != 2 && !irq_busy(n)) return n;
+    for (n = 3; n < 16; n++)        /* one IRQ asked for by number (in the pool or not) */
+        if (mask == (1u << n)) return n != 8 && n != 13 && n != 14 && !irq_busy(n, 1) ? n : 0;
+    for (i = 0; i < nirqpool; i++) { n = irqpool[i]; if ((mask & (1 << n)) && !irq_busy(n, 0)) return n; }
     return 0;
 }
 
@@ -1269,7 +1270,7 @@ static u16 init(u8 __far *rp)
 
     DevHlp = *(void __far * __far *)(rp + 14);
     parse(*(const char __far * __far *)(rp + 18));
-    say("\r\nOWLCS 0.1 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
+    say("\r\nOWLCS 0.2 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
 
     id = rd(0, R_IDENT);
     ctlid = id;

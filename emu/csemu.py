@@ -277,7 +277,7 @@ def standalone(airowl, owlcs):
     check(e.call(0x1F, io(0x340), h) == 0x1E and e.call(0x30, cfg, h) == 0x1D, 'while configured: RequestIO IN_USE, RequestConfiguration CONFIGURATION_LOCKED')
     check(e.call(0x1E, struct.pack('<HH', 1, 0), 0x5302) == 0x21, 'a bad client handle: BAD_HANDLE')
     st, raw, lgs = e.status()
-    check(st == 0x0100 and raw[0] == 0 and raw[1] == 1 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.1, 2 sockets')
+    check(st == 0x0100 and raw[0] == 0 and raw[1] == 2 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.2, 2 sockets')
 
     # suspend: the socket loses power behind our back
     e.attrw.clear(); e.pcic.r[1][2] = 0; e.pcic.r[1][3] = 0; e.pcic.r[1][6] = 0
@@ -355,6 +355,7 @@ def together(airowl, owlcs):
     r, f = H.cs_tx(e, 5)
     check(r == 0 and e.card.sent and e.card.sent[-1] == f, 'transmit through the card')
     check(not e.regs_kept, 'Bind keeps the caller\'s registers %s' % e.regs_kept)
+    check(e.late_setirq == 0, 'no SetIRQ after INIT')
     # pull the card, put it back
     e.pcic.cardsock = None; e.tick(2)
     lg = H.cs_log(e)
@@ -364,11 +365,37 @@ def together(airowl, owlcs):
     lg = H.cs_log(e)
     check(e.card.enabled and e.cardcfg == 0x41 and e.pcic.r[1][3] & 0x20, 'card back in: AIROWL sets it up again from the callback')
 
+def late_card(airowl, owlcs):
+    print('== card inserted after the protocols bound (AIROWL + OWLCS)')
+    for net in (None, '02AABBCCDDEE'):
+        e = CsEnv(airowl, owlcs, {'sock': None}); e.cb_action = None
+        e.init(); e.out = ''
+        keys = [('DRIVERNAME', 'AIROWL$'), ('INTERRUPT', '15,0'), ('SSID', 'EMUNET')] + ([('NETADDRESS', net)] if net else [])
+        build_ini(e.mu, keys)
+        rp = RP_SEG << 4
+        e.mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20); e.mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))
+        e.ininit = True; e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0}); e.ininit = False
+        H.cs_bind(e)
+        addr_at_bind = e.rd(e.scp + 0x14, 6)
+        e.pcic.cardsock = 1; e.autoirq = True; e.tick(25); e.autoirq = False
+        lg = H.cs_log(e)
+        if '-v' in sys.argv: print(lg[-1500:])
+        if net is None:
+            check(addr_at_bind == bytes(6) and 'add NETADDRESS = "004096123456"' in lg, 'no NETADDRESS: the zero address the protocols got is reported, with the line to add')
+        else:
+            want = bytes.fromhex(net)
+            check(addr_at_bind == want, 'NETADDRESS: the protocols get the address at Bind, before any card')
+            check(bytes(e.card.rids[0xFF10][10:16]) == want and e.card.enabled, 'NETADDRESS: the card is told to use it when it comes')
+            r, f = H.cs_tx(e, 7)
+            check(r == 0 and e.card.sent and e.card.sent[-1] == f, 'transmit after the late insertion')
+        check(e.late_setirq == 0 and e.irq and e.irq[1] == 15 and e.pcic.r[1][3] & 0x0F == 15, 'IRQ 15 hooked at INIT only, steered at insertion')
+
 def main():
     airowl = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith('-') else 'out/AIROWLV.OS2'
     owlcs = 'out/OWLCS.SYS'
     standalone(airowl, owlcs)
     together(airowl, owlcs)
+    late_card(airowl, owlcs)
     print('ALL PASSED' if not H.fails else '%d FAILED' % len(H.fails))
     return 1 if H.fails else 0
 

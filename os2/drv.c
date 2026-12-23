@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 21
+#define DRV_MINOR 22
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -893,6 +893,19 @@ static void parse_ini(ModCfg __far *m)
         else if (kwmatch(k->keyword, "CHANNEL")) a.channel = (u8)v;
         else if (kwmatch(k->keyword, "TXPOWER")) a.txpower = (u16)v;
         else if (kwmatch(k->keyword, "CARDSERVICES") && q->type == 1) nocs = strieq(q->v.str, "NO");
+        else if (kwmatch(k->keyword, "NETADDRESS") && q->type == 1) {
+            const char __far *s = q->v.str;
+            u8 mac[6];
+            int j, ok = 1;
+            for (j = 0; j < 12 && ok; j++) {
+                char ch = s[j];
+                int d = ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;
+                if (d < 0) ok = 0;
+                else if (j & 1) mac[j / 2] = (u8)(mac[j / 2] | d); else mac[j / 2] = (u8)(d << 4);
+            }
+            if (ok && s[12] == 0 && !(mac[0] & 1)) { fmemcpy(a.setmac, mac, 6); a.havesetmac = 1; }
+            else dlog("NETADDRESS \"%s\": not 12 hex digits for a unicast address, ignored", s);
+        }
         else if (kwmatch(k->keyword, "ANTENNA") && q->type == 1)
             a.antenna = strieq(q->v.str, "RIGHT") ? 1 : strieq(q->v.str, "LEFT") ? 2 : 0;
         else if (kwmatch(k->keyword, "RATES")) {
@@ -1196,11 +1209,8 @@ static int cs_card_up(u16 sock)
 
     /* IRQ first: the one already hooked, else the INTERRUPT list one at a time, in its order
        (given the whole list as a mask, IBM's Card Services takes the lowest) */
-    for (i = 0; i <= n_irq && !cs_irq_ok; i++) {
-        u16 n = irq ? irq : i < n_irq ? irq_list[i] : 0;
-        if (!irq && (i == n_irq || n == 0)) break;  /* 0 in the list: polled from here on */
-        if (n == 2 || n > 15) continue;
-        if (!irq && line_busy(n)) { VL("IRQ %u: line already active (another device), skipped", n); continue; }
+    for (i = 0; irq && i < 1 && !cs_irq_ok; i++) {     /* only the IRQ hooked at INIT */
+        u16 n = irq;
         mask = 1 << n;
         fmemset(&cs_irqr, 0, sizeof(cs_irqr));
         cs_irqr.sock = sock; cs_irqr.info1 = 0x30; cs_irqr.info2 = mask;   /* mask given, level mode */
@@ -1251,19 +1261,18 @@ static int cs_card_up(u16 sock)
         if (!ok) { dlog("no I/O window where the card answers"); cs_release(); return -1; }
     }
     if (airo_init(&a)) { dlog("card initialization failed (status %04X)", a.lasterr); cs_release(); return -1; }
-    fmemcpy(msc.MscPermStnAdr, a.mac, 6);
+    if (bound && !a.havesetmac) {
+        static const u8 zero[6];
+        if (!fmemcmp(msc.MscCurrStnAdr, zero, 6))
+            dlog("the protocols bound before the card came and took 000000000000 as its address: add NETADDRESS = \"%02X%02X%02X%02X%02X%02X\" to PROTOCOL.INI",
+                 a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4], a.mac[5]);
+    }
+    fmemcpy(msc.MscPermStnAdr, a.factmac, 6);
     fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
 
-    if (cs_irq_ok) {
-        got = cs_irqr.assigned & 0x0F;
-        if (irq && irq != got) { VL("Card Services moved the IRQ to %u, running polled", got); cs_call(0xAF1C, cs_handle, &cs_irqr, sizeof(cs_irqr)); cs_irq_ok = 0; }
-        else if (!irq) {
-            if (!cs_inbind || try_irq(got)) {         /* SetIRQ only at task time */
-                cs_call(0xAF1C, cs_handle, &cs_irqr, sizeof(cs_irqr)); cs_irq_ok = 0;
-                if (cs_inbind) VL("IRQ %u from Card Services doesn't work, running polled", got);
-            }
-        }
-    }
+    /* the IRQ was hooked at INIT (SetIRQ after INIT, from Bind, made the kernel trap at the first interrupt) */
+    if (cs_irq_ok && (got = cs_irqr.assigned & 0x0F) != irq) VL("Card Services steered IRQ %u, not %u: interrupts won't arrive, the timer services the card", got, irq);
+    else if (irq && !cs_irq_ok) VL("Card Services won't steer IRQ %u: the timer services the card", irq);
     msc.MscInterrupt = irq;
     cs_sock = sock;
     cs_have = 1;
@@ -1383,8 +1392,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.21 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.21 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.22 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.22 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
@@ -1417,11 +1426,23 @@ static u16 init(u8 __far *rp)
         p.verbose = verbose;
         a.verbose = verbose;
         dlog("Card Services (PCMCIA.SYS) found: the card is set up through it when the protocol binds");
+        /* the interrupt handler must be hooked here: SetIRQ later (Bind) left the kernel trapping on our selector */
+        for (i = 0; i < n_irq; i++) {
+            u16 n = irq_list[i];
+            if (n == 0) { VL("using polled mode"); break; }
+            if (n == 2 || n > 15) continue;
+            if (line_busy(n)) { VL("IRQ %u: line already active (another device), skipped", n); continue; }
+            if (dh_setirq(FP_OFF(irq_entry), n)) { VL("IRQ %u: in use by another driver", n); continue; }
+            irq = n;
+            VL("IRQ %u hooked; Card Services is asked to steer it to the card", n);
+            break;
+        }
+        if (a.havesetmac) { fmemcpy(msc.MscPermStnAdr, a.setmac, 6); fmemcpy(msc.MscCurrStnAdr, a.setmac, 6); }
     } else {
         if (!nocs) VL("no Card Services (PCMCIA.SYS): setting the socket up directly");
         if (hw_init()) { DosClose(h); return 0x810C; }
         cardok = 1;
-        fmemcpy(msc.MscPermStnAdr, a.mac, 6);
+        fmemcpy(msc.MscPermStnAdr, a.factmac, 6);
         fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
         for (i = 0; i < n_irq; i++) {
             if (irq_list[i] == 0) { VL("using polled mode"); break; }

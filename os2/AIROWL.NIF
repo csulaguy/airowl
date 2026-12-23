@@ -146,6 +146,14 @@ optional = yes
 editable = yes
 help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."
 
+[NETADDRESS]
+display = "Network address"
+type = hexstring
+strlength = 12
+optional = yes
+editable = yes
+help = "12 hex digits, e.g. 000FF84C2B41. The card uses this address instead of its own. Set it to the card's own address when the card may be inserted after the protocols bind (Card Services): the protocols learn the address at bind time."
+
 [CARDSERVICES]
 display = "Use Card Services (PCMCIA.SYS) when loaded"
 type = string

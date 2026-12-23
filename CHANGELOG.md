@@ -2,6 +2,15 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.22, OWLCS 0.2
+- Under Card Services the interrupt handler is hooked at INIT, as in direct mode, and Card Services is only asked
+  to steer that IRQ. Hooking it from Bind (0.14-0.21) made the kernel trap at the first interrupt, on our own data
+  selector (TRAP 000E at boot on a 755C whenever the card was in at boot).
+- `NETADDRESS` keyword: the protocols get the address at Bind even with no card in yet, and the card is told to use
+  it. Without it, a card inserted after the bind left TCP/IP with address 000000000000 (no ping); the log now says so
+  and gives the line to add.
+- OWLCS 0.2: an IRQ asked for by number is granted even if the client has already hooked it.
+
 ## 0.21
 - If INIT fails after the timer is registered (PROTMAN refusing the registration), the timer and IRQ are
   unregistered first. Before, OS/2 unloaded the driver with its timer still registered, and the kernel later

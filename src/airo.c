@@ -223,6 +223,8 @@ int airo_init(AIRO *a)
         return -2;
     }
     n = cfg.len < sizeof(cfg) ? cfg.len : sizeof(cfg);
+    fmemcpy(a->factmac, cfg.macAddr, 6);
+    if (a->havesetmac) fmemcpy(cfg.macAddr, a->setmac, 6);
     fmemcpy(a->mac, cfg.macAddr, 6);
     if (a->verbose) {
         char mac[18], nn[17];

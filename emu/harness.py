@@ -197,6 +197,7 @@ class Env:
         s.cs_pending = []; s.blocks = 0; s.runs = 0; s.pcic_touch = 0; s.cs_io = None; s.cs_irq = 0
         s.dead_io = opts.get('dead_io', ())             # windows where the card never answers (140h on a 755C)
         s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}; s.cs_tuplehdr = opts.get('cs_tuplehdr', True)
+        s.late_setirq = 0
         s.ini = inifile; s.pm_refuse = opts.get('pm_refuse', False)
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
         mu.hook_add(UC_HOOK_CODE, s.stub, begin=STUB_SEG << 4, end=(STUB_SEG << 4) + 0xFFF)
@@ -266,7 +267,7 @@ class Env:
         if s.inirq and (mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)) == s.retaddr:
             s.inirq = False                              # the kernel's IRET restores IF
             mu.reg_write(UC_X86_REG_EFLAGS, mu.reg_read(UC_X86_REG_EFLAGS) | 0x200)
-        if s.autoirq and s.irq:
+        if s.autoirq and s.irq and s.pcic.cardsock in range(4):
             steer = s.pcic.r[s.pcic.cardsock][3] & 0x0F
             line = bool(s.card.ev & s.card.inten) and steer == s.irq[1] and s.irq[1] in s.wired
             if line and not s.prevline: s.pending = True     # edge triggered
@@ -307,6 +308,7 @@ class Env:
         if o == 0:                                       # DevHlp
             dl = mu.reg_read(UC_X86_REG_DL); ax = mu.reg_read(UC_X86_REG_AX); bx = mu.reg_read(UC_X86_REG_BX)
             if dl == 0x1B:
+                if not s.ininit: s.late_setirq += 1          # traps the kernel on real OS/2 (0.18/0.19 on a 755C)
                 if bx in s.taken: s.retf(cf=1)
                 else: s.irq = (ax, bx); s.retf()
             elif dl == 0x1C: s.irq = None; s.prevline = False; s.retf()
@@ -726,7 +728,8 @@ def cs_scenarios(drv):
     e = cs_init(drv, keys, {'cs': True})
     print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
     check(e.status == 0x0100 and e.registered is not None, 'INIT with Card Services present: loads and registers with PROTMAN')
-    check(e.pcic_touch == 0 and e.irq is None and not e.card.enabled, 'INIT leaves the socket alone (no 82365 access, no SetIRQ, card untouched)')
+    check(e.pcic_touch == 0 and not e.card.enabled, 'INIT leaves the socket alone (no 82365 access, card untouched)')
+    check(e.irq is not None and e.irq[1] == 10, 'INIT hooks IRQ 10 already (SetIRQ later traps the kernel)')
     check(cs_bind(e) == 0, 'Bind')
     check(not e.regs_kept, 'Bind keeps the caller\'s FS, GS and 32-bit registers although Card Services trashes them %s' % e.regs_kept)
     lg = cs_log(e)
@@ -783,7 +786,8 @@ def cs_scenarios(drv):
     check(cs_bind(e) == 0 and not e.card.enabled and 'no Aironet card yet' in cs_log(e), 'Bind with an empty socket succeeds and says so')
     e.pcic.cardsock = 1
     cs_event(e, 0x40, 1)
-    check(e.card.enabled and e.irq is None and 0x1C in e.cslog, 'inserted later: set up, IRQ handed back, polled')
+    check(e.card.enabled and e.irq and e.irq[1] == 10 and e.pcic.r[1][3] & 0x0F == 10 and e.late_setirq == 0,
+          'inserted later: set up with the IRQ hooked at INIT, steered by Card Services, no SetIRQ after INIT')
     check(cs_rx(e, 7), 'receive (polled) after late insertion')
     # Card Services can't give the listed window
     e = cs_init(drv, [('IOBASE', '0x140,0x280')] + keys, {'cs': True, 'cs_refuse_io': (0x140,)})

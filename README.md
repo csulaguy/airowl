@@ -24,8 +24,9 @@ it mostly doesn't work. AIROWL replaces it.
 
 ## Status
 
-**0.9 works on real hardware:** ThinkPad 755CX, OS/2 with MPTS and TCP/IP. The card was an AIR-PCM352 (firmware 5.41) in IRQ 15
-mode at I/O 280h, on a Cisco access point, with DHCP/static IP, ping and internet working.
+**Works on real hardware:** ThinkPad 755CX (OS/2 with MPTS) since 0.9, and ThinkPad 755C on OS/2 Warp 3 Connect with 0.10.
+The card was an AIR-PCM352 (firmware 5.41) on a Cisco access point, IRQ 15 at I/O 280h on the 755CX, with DHCP/static IP,
+ping and internet working.
 
 | | |
 |---|---|
@@ -38,9 +39,10 @@ From [releases/](releases/) (hardware-tested builds only):
 
 | file | what |
 |---|---|
-| [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img) | 1.44 MB diskette image with everything below |
-| [`airowl-0.9.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.zip) | the same files in a zip |
-| [`0.9/`](releases/0.9/) | the plain files |
+| [`airowl-0.10.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.img) (**latest**) | 1.44 MB diskette image with everything below |
+| [`airowl-0.10.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.zip) | the same files in a zip |
+| [`0.10/`](releases/0.10/) | the plain files |
+| [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img), [`.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.zip), [`0.9/`](releases/0.9/) | the previous release |
 
 Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image with `dd` or
 [RawWrite for Windows](https://www.chrysocome.net/rawwrite).

@@ -1,6 +1,10 @@
 # Changelog
 
-Only 0.9 is in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+Only hardware-tested versions (0.9, 0.10) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+
+## 0.10 (2026-12-23): tag `v0.10`
+- The boot-time association message shows the real channel (from the actual configuration) and the signal (through the
+  card's RSSI table) instead of the raw status fields. Works on a ThinkPad 755C under OS/2 Warp 3 Connect.
 
 ## 0.9 (2026-12-23): first version working on hardware (tag `v0.9`)
 - Any non-zero NDIS buffer pointer type is a virtual pointer, as in IBM's CISCOPCM. OS/2 TCP/IP's buffers had been mapped

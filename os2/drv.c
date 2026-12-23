@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 7
+#define DRV_MINOR 8
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -749,7 +749,7 @@ static ModCfg __far *find_module(ModCfg __far *m)
         KeyEntry __far *k;
         for (k = m->keys; k; k = k->next)
             if (kwmatch(k->keyword, "DRIVERNAME") && k->nparams && k->p[0].type == 1 &&
-                strieq(k->p[0].v.str, DEVNAME))
+                (strieq(k->p[0].v.str, DEVNAME) || strieq(k->p[0].v.str, "AIROWL")))   /* with or without the $ */
                 return m;
     }
     return 0;
@@ -1027,8 +1027,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.7 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.7 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.8 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.8 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

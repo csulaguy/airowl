@@ -567,6 +567,10 @@ def scenarios(drv):
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 100, 'TXPOWER 100 written to the card')
     e = init_only(drv, [('TXPOWER', 200)])
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 30 and 'not offered' in e.out, 'TXPOWER 200 refused, logged, card setting kept')
+    e = Env(drv, None); build_ini(e.mu, [('DRIVERNAME', 'AIROWL'), ('IOBASE', 0x140)])
+    rp = RP_SEG << 4; e.mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20); e.mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))
+    e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+    check(struct.unpack('<H', e.rd(rp + 3, 2))[0] == 0x0100, 'DriverName = AIROWL (no $) accepted')
     print('== verbose build, LINKWAIT')
     v = drv.replace('AIROWL.OS2', 'AIROWLV.OS2')
     e = init_only(v, [('IOBASE', 'AUTO'), ('INTERRUPT', 'AUTO'), ('SSID', 'EMUNET'), ('WEPKEY1', '0102030405')],

@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 5
+#define DRV_MINOR 6
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -202,8 +202,14 @@ static u8 ntrace_rx, ntrace_tx;
 /* the first few frames each way go into the log: who, what type, how long */
 static void trace(const char *dir, const u8 *f, u16 len)
 {
+    static const char hx[] = "0123456789ABCDEF";
+    char h[3 * 32 + 1];
+    u16 i, n = len > 46 ? 32 : len - 14;
     dlog("%s %02X%02X%02X%02X%02X%02X <- %02X%02X%02X%02X%02X%02X type %02X%02X len %u", dir,
          f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], len);
+    for (i = 0; i < n; i++) { h[3 * i] = hx[f[14 + i] >> 4]; h[3 * i + 1] = hx[f[14 + i] & 15]; h[3 * i + 2] = ' '; }
+    h[3 * n] = 0;
+    dlog("   %s", h);
 }
 
 static void txdone(u16 ev)
@@ -218,7 +224,7 @@ static void txdone(u16 ev)
 }
 
 /* ---------------------------------------------------------------- log */
-static char logbuf[2048];
+static char logbuf[8192];
 static u16 loghead;
 
 static void logc(char c)
@@ -388,7 +394,9 @@ static void rx_one(void)
     airo_rx_done(&a);
     cnt.rx++;
     cnt.rxbytes += len;
-    if (ntrace_rx < 12) { ntrace_rx++; trace("rx", rxbuf, len); }
+    /* trace what matters: frames to us, ARP, and DHCP/BOOTP (UDP port 67/68) */
+    if (ntrace_rx < 12 && len >= 14 && (fmemcmp(rxbuf, a.mac, 6) == 0 || (rxbuf[12] == 8 && rxbuf[13] == 6) ||
+        (len > 37 && rxbuf[12] == 8 && rxbuf[13] == 0 && rxbuf[23] == 17 && rxbuf[37] == 68))) { ntrace_rx++; trace("rx", rxbuf, len); }
     if (!bound || !opened || !wanted(rxbuf)) { cnt.rxfilt++; return; }
     mss.MssFR++;
     mss.MssFRByt += len;
@@ -644,7 +652,7 @@ typedef struct {
     StatusRid st;
     u16 channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     u16 loghead;
-    char log[2048];
+    char log[8192];
 } AiroStat;
 #pragma pack(pop)
 
@@ -1011,8 +1019,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.5 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.5 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.6 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.6 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

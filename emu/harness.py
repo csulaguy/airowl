@@ -516,6 +516,10 @@ def main():
         check(st == 0x0100 and ver[2:8] == MAC, 'status IOCtl returns the MAC')
         ch, txp = struct.unpack('<HH', e.rd(data + 208, 4)); lv = struct.unpack('<8H', e.rd(data + 212, 16))
         pct, dbm, nz = struct.unpack('<3H', e.rd(data + 228, 6))
+        logb = bytes(e.rd(data + 236, 8192)); hd = struct.unpack('<H', e.rd(data + 234, 2))[0]
+        logt = (logb[hd:] + logb[:hd]).replace(b'\0', b'').decode('latin1')
+        check('tx FFFFFFFFFFFF <- 004096123456 type 0806 len 45' in logt and 'rx 004096123456' in logt, 'packet trace with hex dump in the status log')
+        if '-v' in sys.argv: print(logt[-900:])
         check(ch == 6 and txp == 30 and lv[:6] == (1, 5, 20, 30, 50, 100), 'status: channel 6 from actual config, 30 mW, levels %s' % (lv,))
         check(pct == 80 and dbm == 60 and nz == 95, 'status: signal 80%% -60 dBm from the card table, noise -95 (got %d %d %d)' % (pct, dbm, nz))
     scenarios(drv)

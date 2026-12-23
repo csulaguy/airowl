@@ -27,7 +27,7 @@ typedef struct {
     StatusRid st;
     USHORT channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     USHORT loghead;
-    char log[2048];
+    char log[8192];
 } AiroStat;
 #pragma pack()
 

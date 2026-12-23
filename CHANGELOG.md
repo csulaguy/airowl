@@ -2,6 +2,13 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.19
+- Calls into Card Services save and restore FS, GS and all 32-bit registers. IBM's PCMCIA.SYS uses 32-bit
+  registers; 0.18 handed whatever it left in them back to the caller of Bind, and the kernel trapped at boot
+  (the same kind of trap as 0.10's).
+- Under Card Services, IRQs are requested one at a time in `INTERRUPT` order. Given the whole list as one mask,
+  IBM's Card Services took the lowest.
+
 ## 0.18
 - After configuring a window, the driver waits up to 2.5 s for the card's firmware to answer, not 0.1 s. Under IBM's
   Card Services the card is powered up when the configuration is requested, so 0.14-0.17 never waited long enough.

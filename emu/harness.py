@@ -413,6 +413,9 @@ class Env:
             if dx is not None: mu.reg_write(UC_X86_REG_DX, dx)
             s.retf(ax=0, cf=0)
         def bad(code): s.retf(ax=code, cf=1)
+        for r_ in (UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EBP):
+            mu.reg_write(r_, 0xDEAD0000 | (mu.reg_read(r_) & 0xFFFF))   # IBM's code uses 32-bit registers
+        mu.reg_write(UC_X86_REG_FS, 0x0BAD); mu.reg_write(UC_X86_REG_GS, 0x0BAD)
         if ax >> 8 != 0xAF: return bad(0x15)
         sock = struct.unpack_from('<H', a, 0)[0] if cx >= 2 else 0
         present = s.pcic.cardsock in range(4)
@@ -678,7 +681,11 @@ def cs_bind(e):
     mu.mem_write(pbase + 0x34, struct.pack('<I', ldp)); mu.mem_write(pbase + 0x20, struct.pack('<HH', 9, 0x4321))
     mu.mem_write(BUF_SEG << 4, b'\0' * 4)
     e.autoirq = True
-    r = e.pascal(e.sysreq, ((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2))
+    b = b''
+    for v, n in (((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2)): b = struct.pack('<H' if n == 2 else '<I', v) + b
+    keep = {UC_X86_REG_ESI: 0x12340056, UC_X86_REG_EDI: 0x56780078, UC_X86_REG_EBP: 0x9ABC0000, UC_X86_REG_FS: 0x0120, UC_X86_REG_GS: 0x0130}
+    r = e.call_far(e.sysreq >> 16, e.sysreq & 0xFFFF, b, regs=dict(keep))
+    e.regs_kept = {k: hex(mu.reg_read(k)) for k, v in keep.items() if mu.reg_read(k) != v}
     e.autoirq = False
     e.genreq, e.txchain = struct.unpack_from('<2I', e.rd(udp + 4, 8))
     return r
@@ -718,6 +725,7 @@ def cs_scenarios(drv):
     check(e.status == 0x0100 and e.registered is not None, 'INIT with Card Services present: loads and registers with PROTMAN')
     check(e.pcic_touch == 0 and e.irq is None and not e.card.enabled, 'INIT leaves the socket alone (no 82365 access, no SetIRQ, card untouched)')
     check(cs_bind(e) == 0, 'Bind')
+    check(not e.regs_kept, 'Bind keeps the caller\'s FS, GS and 32-bit registers although Card Services trashes them %s' % e.regs_kept)
     lg = cs_log(e)
     if '-v' in sys.argv: print(lg[-1500:])
     check(e.cslog[:1] == [0x10] and {0x07, 0x0D, 0x1F, 0x20, 0x30} <= set(e.cslog), 'Bind: RegisterClient, tuples, RequestIO/IRQ/Configuration (%s)' % ' '.join('%02X' % x for x in e.cslog))
@@ -787,6 +795,11 @@ def cs_scenarios(drv):
     e = cs_init(drv, [('IOBASE', '0x280,0x340')] + keys, {'cs': True, 'bootreads': 5000}); cs_bind(e)
     r, f = cs_tx(e, 10)
     check(e.cs_io == 0x280 and e.card.enabled and r == 0 and e.cslog.count(0x30) == 1, 'slow firmware start under Card Services: waits, first window 280h used')
+    # IRQs are asked for in INTERRUPT order, not as one mask (IBM would take the lowest)
+    e = cs_init(drv, [('INTERRUPT', '15,3,0'), ('SSID', 'EMUNET')], {'cs': True}); cs_bind(e)
+    check(e.irq is not None and e.irq[1] == 15, 'INTERRUPT = 15,3: Card Services asked for 15 first and it is used')
+    e = cs_init(drv, [('INTERRUPT', '15,3,0'), ('SSID', 'EMUNET')], {'cs': True, 'taken': (15,)}); cs_bind(e)
+    check(e.irq is not None and e.irq[1] == 3, 'INTERRUPT = 15,3 with 15 taken: 3 used')
     # not an Aironet
     global CIS
     save = CIS; CIS = CIS[:7] + [0x01, 0x01] + CIS[9:]

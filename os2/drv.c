@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 18
+#define DRV_MINOR 19
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1184,16 +1184,22 @@ static int cs_card_up(u16 sock)
     if (!cfidx) cfidx = 1;
     dlog("socket %u: card %04X/%04X, COR %lXh, config %u (Card Services)", sock, manf, card, base, cfidx);
 
-    /* IRQ first: the one already hooked, else any in the INTERRUPT list */
-    if (irq) mask = 1 << irq;
-    else for (i = 0; i < n_irq; i++) if (irq_list[i] && irq_list[i] != 2 && irq_list[i] < 16) mask |= 1 << irq_list[i];
-    if (mask) {
+    /* IRQ first: the one already hooked, else the INTERRUPT list one at a time, in its order
+       (given the whole list as a mask, IBM's Card Services takes the lowest) */
+    for (i = 0; i <= n_irq && !cs_irq_ok; i++) {
+        u16 n = irq ? irq : i < n_irq ? irq_list[i] : 0;
+        if (!irq && (i == n_irq || n == 0)) break;  /* 0 in the list: polled from here on */
+        if (n == 2 || n > 15) continue;
+        if (!irq && line_busy(n)) { VL("IRQ %u: line already active (another device), skipped", n); continue; }
+        mask = 1 << n;
         fmemset(&cs_irqr, 0, sizeof(cs_irqr));
         cs_irqr.sock = sock; cs_irqr.info1 = 0x30; cs_irqr.info2 = mask;   /* mask given, level mode */
         cs_call(0xAF20, cs_handle, &cs_irqr, sizeof(cs_irqr));
         if (!cs_cf) cs_irq_ok = 1;
-        else VL("Card Services: no IRQ from mask %04X (%x), running polled", mask, cs_dx);
+        else VL("Card Services: IRQ %u refused (%x)", n, cs_dx);
+        if (irq) break;
     }
+    if (!cs_irq_ok) VL("Card Services: no IRQ, running polled");
 
     /* I/O: the old window again after a reinsertion, then the IOBASE list, then wherever CS likes.
        As in direct mode, a window is kept only if the card answers commands there (on a 755C the card
@@ -1367,8 +1373,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.18 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.18 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.19 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.19 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

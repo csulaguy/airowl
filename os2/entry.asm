@@ -18,6 +18,7 @@ _devhdr dd      -1                      ; next driver
 _cs_entry dd    0                       ; PCMCIA$ protect-mode IDC entry
 _cs_dx  dw      0
 _cs_cf  dw      0
+_cs_ax  dw      0
 _DATA   ends
 CONST   segment word public use16 'DATA'
 CONST   ends
@@ -99,13 +100,11 @@ _timer_entry endp
 _cs_call_raw proc near
         push    bp
         mov     bp, sp
-        push    bx
-        push    cx
-        push    dx
-        push    si
-        push    di
-        push    es
         push    ds
+        push    es
+        push    fs
+        push    gs
+        pushad                          ; IBM's PCMCIA.SYS uses 32-bit registers: keep every one of ours
         mov     si, offset _TEXT:_cs_cb_entry
         mov     di, cs
         les     bx, [bp+8]
@@ -114,16 +113,18 @@ _cs_call_raw proc near
         mov     ax, [bp+4]
         sti
         call    dword ptr ds:_cs_entry
-        pop     ds
+        mov     bx, DGROUP
+        mov     ds, bx
         mov     _cs_dx, dx
         sbb     cx, cx
         mov     _cs_cf, cx
+        mov     _cs_ax, ax
+        popad
+        pop     gs
+        pop     fs
         pop     es
-        pop     di
-        pop     si
-        pop     dx
-        pop     cx
-        pop     bx
+        pop     ds
+        mov     ax, _cs_ax
         pop     bp
         ret
 _cs_call_raw endp

@@ -145,3 +145,11 @@ set = "1","5","20","30","50","100"
 optional = yes
 editable = yes
 help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."
+
+[RATES]
+display = "Data rates in Mb/s (blank = all the card supports)"
+type = string
+strlength = 16
+optional = yes
+editable = yes
+help = "Rates the card may use, e.g. \"1,2,5.5,11\", or one value such as 11 for a fixed rate. Blank: every rate the card supports, which is normally what you want; the card picks the fastest that works."

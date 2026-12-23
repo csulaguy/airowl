@@ -162,6 +162,7 @@ typedef struct {
     u8  wepshared;          /* shared-key authentication */
     u8  wepperm;            /* also store the keys in the card's flash */
     u16 txpower;            /* 0 = card default */
+    u8  rates[8];           /* 500 kb/s units; rates[0] == 0: every rate the card supports */
     u16 softver, softsub;
     char prodname[17];
     u8  verbose;

@@ -55,10 +55,12 @@ class Card:
         s.rxfid = 0; s.txcompl = 0; s.txalloc = 0
         s.enabled = False; s.cor = 0
         cfg = bytearray(0xB0); struct.pack_into('<H', cfg, 0, 0xB0); cfg[10:16] = MAC
+        cfg[16:18] = b'\x82\x84'                                     # stored rates: 1, 2 only
         cap = bytearray(0x80); struct.pack_into('<H', cap, 0, 0x80)
         cap[40:56] = b'PC4800 (emu)    '.ljust(16, b'\0')
         struct.pack_into('<HH', cap, 118, 0x4251, 0x0017)
         struct.pack_into('<6H', cap, 96, 1, 5, 20, 30, 50, 100)
+        cap[86:90] = b'\x82\x84\x0b\x16'                           # supports 1 2 5.5 11
         struct.pack_into('<H', cap, 124, 8)                         # softCap: normalized signal
         st = bytearray(0x84); struct.pack_into('<H', st, 0, 0x84); st[2:8] = MAC
         struct.pack_into('<H', st, 12, 40)                          # raw signal 40
@@ -529,11 +531,13 @@ def main():
         check(st == 0x0100 and ver[2:8] == MAC, 'status IOCtl returns the MAC')
         ch, txp = struct.unpack('<HH', e.rd(data + 208, 4)); lv = struct.unpack('<8H', e.rd(data + 212, 16))
         pct, dbm, nz = struct.unpack('<3H', e.rd(data + 228, 6))
-        logb = bytes(e.rd(data + 236, 8192)); hd = struct.unpack('<H', e.rd(data + 234, 2))[0]
+        rts = bytes(e.rd(data + 234, 8))
+        logb = bytes(e.rd(data + 244, 8192)); hd = struct.unpack('<H', e.rd(data + 242, 2))[0]
         logt = (logb[hd:] + logb[:hd]).replace(b'\0', b'').decode('latin1')
         check('tx FFFFFFFFFFFF <- 004096123456 type 0806 len 45' in logt and 'rx 004096123456' in logt, 'packet trace with hex dump in the status log')
         if '-v' in sys.argv: print(logt[-900:])
         check(ch == 6 and txp == 30 and lv[:6] == (1, 5, 20, 30, 50, 100), 'status: channel 6 from actual config, 30 mW, levels %s' % (lv,))
+        check(rts[:2] == b'\x82\x84', 'status: allowed rates from actual config')
         check(pct == 80 and dbm == 60 and nz == 95, 'status: signal 80%% -60 dBm from the card table, noise -95 (got %d %d %d)' % (pct, dbm, nz))
     scenarios(drv)
     print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
@@ -571,6 +575,12 @@ def scenarios(drv):
     check(e.status == 0x0100 and e.pcic.iowin() == 0x280 and e.irq and e.irq[1] == 3, 'quoted lists "0x140, 0x280" / "15,3,0" -> 280h, IRQ 3')
     e = init_only(drv, [('TXPOWER', 100)])
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 100, 'TXPOWER 100 written to the card')
+    e = init_only(drv, [])
+    check(bytes(e.card.rids[0xFF10][16:24]) == b'\x82\x84\x0b\x16\0\0\0\0' and 'rates 1 2 5.5 11 Mb/s (stored on the card: 1 2 Mb/s)' in e.out, 'default: every rate the card supports, old set logged')
+    e = init_only(drv, [('RATES', '1,2,5.5,11')])
+    check(bytes(e.card.rids[0xFF10][16:24]) == b'\x02\x04\x0b\x16\0\0\0\0', 'RATES = "1,2,5.5,11"')
+    e = init_only(drv, [('RATES', 11)])
+    check(bytes(e.card.rids[0xFF10][16:24]) == b'\x16\0\0\0\0\0\0\0', 'RATES = 11 (fixed)')
     e = init_only(drv, [('TXPOWER', 200)])
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 30 and 'not offered' in e.out, 'TXPOWER 200 refused, logged, card setting kept')
     e = Env(drv, None); build_ini(e.mu, [('DRIVERNAME', 'AIROWL'), ('IOBASE', 0x140)])

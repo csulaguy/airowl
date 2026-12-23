@@ -1,4 +1,4 @@
-AIROWL 0.11 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
+AIROWL 0.12 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
 =======================================================================
 
 Sets the PC Card socket up itself (Intel 82365-compatible controller at 3E0h, as in the
@@ -52,6 +52,7 @@ PROTOCOL.INI keywords
   WEPKEY1-4  10 or 26 hex digits;  TXKEY = 1-4;  AUTH = "OPEN" or "SHARED"
   ADHOC      "YES" for ad-hoc;  CHANNEL = 1-14 (ad-hoc)
   TXPOWER    transmit power in mW, one of the levels the card offers (350: 1 5 20 30 50 100)
+  RATES      Mb/s the card may use, "1,2,5.5,11" or e.g. 11 (fixed); default: all the card supports
   WEPSAVE    "YES" also writes the keys into the card's flash (default: RAM only)
   VERBOSE    "YES": print every step while loading (socket registers, CIS tuples, each I/O and
              IRQ tried and why it was skipped, card capabilities and stored settings, what was

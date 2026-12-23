@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 11
+#define DRV_MINOR 12
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -665,6 +665,7 @@ typedef struct {
     u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls, txexc, rxfilt, txstat;
     StatusRid st;
     u16 channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
+    u8  rates[8];
     u16 loghead;
     char log[8192];
 } AiroStat;
@@ -688,7 +689,7 @@ static u16 do_ioctl(u8 __far *rp)
     f = pushf_cli();
     if (!busy) {
         airo_status(&a, &stat.st);
-        if (airo_actualconfig(&a, &airo_cfg) == 0) { stat.channel = airo_cfg.channelSet; stat.txpower = airo_cfg.txPower; }
+        if (airo_actualconfig(&a, &airo_cfg) == 0) { stat.channel = airo_cfg.channelSet; stat.txpower = airo_cfg.txPower; fmemcpy(stat.rates, airo_cfg.rates, 8); }
         airo_signal(&a, &stat.st, &stat.sigpct, &stat.sigdbm);
         stat.noisedbm = stat.st.len >= 124 ? stat.st.noisedBm : 0;
     }
@@ -823,6 +824,25 @@ static void parse_ini(ModCfg __far *m)
         else if (kwmatch(k->keyword, "SOCKET")) p.sock = (u8)(v + 0x80);   /* marks "given" */
         else if (kwmatch(k->keyword, "CHANNEL")) a.channel = (u8)v;
         else if (kwmatch(k->keyword, "TXPOWER")) a.txpower = (u16)v;
+        else if (kwmatch(k->keyword, "RATES")) {
+            /* Mb/s: RATES = 11, or RATES = "1,2,5.5,11" */
+            fmemset(a.rates, 0, 8);
+            if (q->type == 0) a.rates[0] = (u8)(v * 2);
+            else {
+                const char __far *c = q->v.str;
+                u16 r = 0, any = 0;
+                n = 0;
+                for (;; c++) {
+                    if (*c >= '0' && *c <= '9') { r = r * 10 + (*c - '0'); any = 1; }
+                    else if (*c == '.' && c[1] == '5') { r = r * 2 + 1; c++; any = 2; }
+                    else {
+                        if (any && n < 8) a.rates[n++] = (u8)(any == 2 ? r : r * 2);
+                        r = 0; any = 0;
+                        if (!*c) break;
+                    }
+                }
+            }
+        }
         else if (kwmatch(k->keyword, "TXKEY")) a.wepidx = (u8)((v - 1) & 3);
         else if (kwmatch(k->keyword, "LINKWAIT")) linkwait = (u16)v;
         else if (kwmatch(k->keyword, "VERBOSE"))
@@ -1020,9 +1040,9 @@ static void wait_link(void)
         fmemcpy(ap, st.apName, 16); ap[16] = 0;
         if (airo_actualconfig(&a, &airo_cfg) == 0 && airo_cfg.channelSet) ch = airo_cfg.channelSet;   /* status says 0 in infrastructure */
         airo_signal(&a, &st, &pct, &dbm);
-        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%% (-%u dBm), %u Mb/s",
+        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%% (-%u dBm), %u%s Mb/s",
              t / 10, t % 10, ss, ap, st.bssid[0][0], st.bssid[0][1], st.bssid[0][2], st.bssid[0][3], st.bssid[0][4],
-             st.bssid[0][5], ch, pct, dbm, st.currentXmitRate / 2);
+             st.bssid[0][5], ch, pct, dbm, st.currentXmitRate / 2, (st.currentXmitRate & 1) ? (char *)".5" : (char *)"");
     }
 }
 
@@ -1035,8 +1055,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.11 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.11 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.12 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.12 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

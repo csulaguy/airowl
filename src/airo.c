@@ -143,6 +143,20 @@ static void cpy(char *d, const char __far *s, int n)
 }
 
 /* a NOP with a short timeout: tells whether a card is decoding this I/O window */
+/* "1 2 5.5 11 " from rates in 500 kb/s units (bit 7 = basic rate) */
+static void ratestr(char *r, const u8 __far *rt)
+{
+    int i, n = 0;
+    for (i = 0; i < 8 && rt[i]; i++) {
+        u8 x = rt[i] & 0x7F;
+        if (x / 2 >= 10) r[n++] = '0' + x / 20;
+        r[n++] = '0' + (x / 2) % 10;
+        if (x & 1) { r[n++] = '.'; r[n++] = '5'; }
+        r[n++] = ' ';
+    }
+    r[n] = 0;
+}
+
 int airo_probe(AIRO *a)
 {
     u16 n, st;
@@ -183,16 +197,8 @@ int airo_init(AIRO *a)
         dlog("card: %s firmware %x.%x", a->prodname, cap.softVer, cap.softSubVer);
         if (a->verbose) {
             char m[33], v[9], f[18], r[40];
-            int i, n = 0;
             cpy(m, cap.manName, 32); cpy(v, cap.prodVer, 8); hex6(f, cap.factoryAddr);
-            for (i = 0; i < 8 && cap.supportedRates[i]; i++) {
-                u8 x = cap.supportedRates[i] & 0x7F;
-                if (x / 2 >= 10) r[n++] = '0' + x / 20;
-                r[n++] = '0' + (x / 2) % 10;
-                if (x & 1) { r[n++] = '.'; r[n++] = '5'; }
-                r[n++] = ' ';
-            }
-            r[n] = 0;
+            ratestr(r, cap.supportedRates);
             dlog("  maker \"%s\", product version \"%s\", product %x", m, v, cap.prodNum);
             dlog("  factory MAC %s, radio type %x, country %x, rates %sMb/s", f, cap.radioType, cap.country, r);
             dlog("  hardware %x caps %x, boot block %x, interface %x, software caps %x/%x", cap.hardVer, cap.hardCap,
@@ -246,6 +252,14 @@ int airo_init(AIRO *a)
         lv[n] = 0;
         if (a->txpower && !ok) { dlog("TXPOWER %u mW not offered by this card (it offers %smW), left at %u", a->txpower, lv, cfg.txPower); a->txpower = 0; }
         else dlog("tx power %u mW (card offers %smW)", a->txpower ? a->txpower : cfg.txPower, lv);
+    }
+    {
+        char was[40], now[40];
+        ratestr(was, cfg.rates);
+        if (a->rates[0]) fmemcpy(cfg.rates, a->rates, 8);
+        else fmemcpy(cfg.rates, cap.supportedRates, 8);          /* everything the card can do, as Linux airo */
+        ratestr(now, cfg.rates);
+        dlog("rates %sMb/s (stored on the card: %sMb/s)", now, was[0] ? was : (char *)"none ");
     }
     cfg.powerSaveMode = 0;                                    /* constantly awake */
     if (a->channel) cfg.channel = a->channel;

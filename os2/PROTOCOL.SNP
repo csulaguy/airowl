@@ -2,10 +2,12 @@
 ; set   Bindings = AIROWL_nif ). Keywords are explained in AIROWL.NIF and README.TXT.
 [AIROWL_nif]
    DriverName = AIROWL$
-   IOBASE = 0x140
-   INTERRUPT = 0
+   IOBASE = 0x140, 0x240, 0x280
+   INTERRUPT = 15, 3, 0
    MEMWINDOW = 0xD000
    SSID = "YOUR-SSID"
 ;  WEPKEY1 = "0123456789"
 ;  TXKEY = 1
 ;  AUTH = "OPEN"
+;  VERBOSE = "YES"
+;  LINKWAIT = 8

@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 1
+#define DRV_MINOR 2
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -369,8 +369,17 @@ static void service(void)
     }
 }
 
+static volatile u8 irqtest;
+static volatile u16 irqhits;
+
 void __cdecl irq_c(void)
 {
+    if (irqtest) {                      /* init: proving the card's interrupt reaches us */
+        irqhits++;
+        outw(a.io + A_EVINTEN, 0);
+        dh_eoi(irq);
+        return;
+    }
     cnt.ints++;
     irqseen = 1;
     airo_irq_enable(&a, 0);             /* card drops its request line */
@@ -600,6 +609,21 @@ static u16 do_ioctl(u8 __far *rp)
 }
 
 /* ---------------------------------------------------------------- PROTOCOL.INI */
+#ifndef VERBOSE_DEFAULT
+#define VERBOSE_DEFAULT 0
+#endif
+static u8 verbose = VERBOSE_DEFAULT;
+static u16 linkwait = VERBOSE_DEFAULT ? 6 : 0;
+#define VL if (verbose) dlog
+
+/* candidates, tried in order */
+static u16 io_list[10] = { 0x140 }, n_io = 1;
+static u16 irq_list[10] = { 0 }, n_irq = 1;
+static u32 mem_list[8] = { 0xD0000UL }, n_mem = 1;
+static const u16 io_auto[] = { 0x140, 0x240, 0x280, 0x2C0, 0x340, 0x180, 0x300, 0x100 };
+static const u16 irq_auto[] = { 15, 9, 11, 3, 4, 7, 5, 10, 0 };
+static const u32 mem_auto[] = { 0xD0000UL, 0xD4000UL, 0xD8000UL, 0xDC000UL, 0xC8000UL, 0xCC000UL, 0xE0000UL };
+
 static int kwmatch(const char __far *k, const char *s)
 {
     while (*s) {
@@ -645,30 +669,81 @@ static ModCfg __far *find_module(ModCfg __far *m)
     return 0;
 }
 
+static IniParam __far *nextparam(IniParam __far *q)
+{
+    return (IniParam __far *)((u8 __far *)q + 4 + q->len);
+}
+
+/* "KEY = 1, 2, 3" or "KEY = AUTO": fills list, returns count (0 = keep the default) */
+static u16 numlist(KeyEntry __far *k, u32 *list, u16 max, const u32 *autol, u16 nauto, u16 para)
+{
+    IniParam __far *q = &k->p[0];
+    u16 i, n = 0;
+    for (i = 0; i < k->nparams && n < max; i++, q = nextparam(q)) {
+        if (q->type == 1 && strieq(q->v.str, "AUTO")) {
+            u16 j;
+            for (j = 0; j < nauto && n < max; j++) list[n++] = autol[j];
+        } else if (q->type == 1) {              /* "3, 15, 0" or "0x140 0x240" as one quoted string */
+            const char __far *c = q->v.str;
+            while (*c && n < max) {
+                u32 v = 0;
+                int base = 10, any = 0;
+                while (*c == ' ' || *c == ',' || *c == '\t') c++;
+                if (!*c) break;
+                if (c[0] == '0' && (c[1] | 32) == 'x') { base = 16; c += 2; }
+                for (;; c++) {
+                    char d = *c;
+                    int x = d >= '0' && d <= '9' ? d - '0' : (d | 32) >= 'a' && (d | 32) <= 'f' && base == 16 ? (d | 32) - 'a' + 10 : -1;
+                    if (x < 0) break;
+                    v = v * base + x; any = 1;
+                }
+                if (!any) break;
+                if (para && v < 0x10000UL) v <<= 4;
+                list[n++] = v;
+            }
+        } else if (q->type == 0) {
+            u32 v = (u32)q->v.num;
+            if (para && v < 0x10000UL) v <<= 4;     /* MEMWINDOW given as a paragraph */
+            list[n++] = v;
+        }
+    }
+    return n;
+}
+
 static void parse_ini(ModCfg __far *m)
 {
     KeyEntry __far *k;
+    u32 tmp[10], al[10];
+    u16 n, i;
     for (k = m->keys; k; k = k->next) {
         IniParam __far *q = &k->p[0];
         long v = q->type == 0 ? q->v.num : 0;
         if (!k->nparams) continue;
-        if (kwmatch(k->keyword, "IOBASE")) p.iobase = (u16)v;
-        else if (kwmatch(k->keyword, "INTERRUPT")) irq = (u16)v;
+        if (kwmatch(k->keyword, "IOBASE")) {
+            for (i = 0; i < 8; i++) al[i] = io_auto[i];
+            if ((n = numlist(k, tmp, 10, al, 8, 0)) != 0) { n_io = n; for (i = 0; i < n; i++) io_list[i] = (u16)tmp[i]; }
+        } else if (kwmatch(k->keyword, "INTERRUPT")) {
+            for (i = 0; i < 9; i++) al[i] = irq_auto[i];
+            if ((n = numlist(k, tmp, 10, al, 9, 0)) != 0) { n_irq = n; for (i = 0; i < n; i++) irq_list[i] = (u16)tmp[i]; }
+        } else if (kwmatch(k->keyword, "MEMWINDOW")) {
+            if ((n = numlist(k, tmp, 8, mem_auto, 7, 1)) != 0) { n_mem = n; for (i = 0; i < n; i++) mem_list[i] = tmp[i]; }
+        }
         else if (kwmatch(k->keyword, "SOCKET")) p.sock = (u8)(v + 0x80);   /* marks "given" */
-        else if (kwmatch(k->keyword, "MEMWINDOW")) p.memwin = (u32)v < 0x10000UL ? (u32)v << 4 : (u32)v;
         else if (kwmatch(k->keyword, "CHANNEL")) a.channel = (u8)v;
         else if (kwmatch(k->keyword, "TXPOWER")) a.txpower = (u16)v;
         else if (kwmatch(k->keyword, "TXKEY")) a.wepidx = (u8)((v - 1) & 3);
+        else if (kwmatch(k->keyword, "LINKWAIT")) linkwait = (u16)v;
+        else if (kwmatch(k->keyword, "VERBOSE"))
+            verbose = q->type == 0 ? (u8)v : strieq(q->v.str, "YES") ? 1 : strieq(q->v.str, "PAUSE") ? 2 : 0;
         else if (kwmatch(k->keyword, "SSID") && q->type == 1) {
-            u16 i;
             for (i = 0; i < 32 && q->v.str[i]; i++) a.ssid[i] = q->v.str[i];
             a.ssid[i] = 0;
         }
         else if (q->type == 1 && (kwmatch(k->keyword, "WEPKEY1") || kwmatch(k->keyword, "WEPKEY2") ||
                                   kwmatch(k->keyword, "WEPKEY3") || kwmatch(k->keyword, "WEPKEY4"))) {
-            int i = k->keyword[6] - '1', n = hexkey(q->v.str, a.wepkey[i]);
-            if (n < 0) dlog("WEPKEY%d must be 10 or 26 hex digits", i + 1);
-            else a.weplen[i] = (u8)n;
+            int j = k->keyword[6] - '1', r = hexkey(q->v.str, a.wepkey[j]);
+            if (r < 0) dlog("WEPKEY%d must be 10 or 26 hex digits", j + 1);
+            else a.weplen[j] = (u8)r;
         }
         else if (kwmatch(k->keyword, "AUTH") && q->type == 1) a.wepshared = strieq(q->v.str, "SHARED");
         else if (kwmatch(k->keyword, "ADHOC") && q->type == 1) a.adhoc = strieq(q->v.str, "YES");
@@ -687,16 +762,98 @@ static int pm_call(HFILE h, u16 op, void __far *p1, void __far *p2, PMReq *rq)
     return rq->status;
 }
 
+/* ---------------------------------------------------------------- resource search */
+static int dh_unsetirq(u16 n)
+{
+    int r;
+    _asm {
+        mov bx, n
+        mov dl, 1Ch
+        call dword ptr DevHlp
+        sbb ax, ax
+        mov r, ax
+    }
+    return r;
+}
+
+/* something else is already pulsing this (masked) interrupt line */
+static int line_busy(u16 n)
+{
+    u16 port = n < 8 ? 0x20 : 0xA0, k;
+    u8 bit = (u8)(1 << (n & 7));
+    if (!(inb(port + 1) & bit)) return 0;       /* unmasked: an OS/2 driver owns it, SetIRQ will say so */
+    for (k = 0; k < 20; k++) {
+        u8 irr;
+        outb(port, 0x0A);
+        irr = inb(port);
+        if (irr & bit) return 1;
+        delay_ms(1);
+    }
+    return 0;
+}
+
+static int try_irq(u16 n)
+{
+    if (n == 2 || n == 0 || n > 15) return -1;
+    if (line_busy(n)) { VL("IRQ %d: line already active (another device), skipped", n); return -1; }
+    if (dh_setirq(FP_OFF(irq_entry), n)) { VL("IRQ %d: in use by another driver", n); return -1; }
+    irq = n;
+    pcic_irq(&p, (u8)n);
+    irqhits = 0;
+    irqtest = 1;
+    outw(a.io + A_EVINTEN, EV_CMD);
+    airo_cmd(&a, CMD_NOP, 0, 0, 0, 0);
+    delay_ms(30);
+    outw(a.io + A_EVINTEN, 0);
+    irqtest = 0;
+    if (!irqhits) {
+        VL("IRQ %d: the card's interrupt never arrived, skipped", n);
+        pcic_irq(&p, 0);
+        dh_unsetirq(n);
+        irq = 0;
+        return -1;
+    }
+    VL("IRQ %d: works (%u interrupt%s in the test)", n, irqhits, irqhits == 1 ? (char *)"" : (char *)"s");
+    return 0;
+}
+
+static int ports_free(u16 base)
+{
+    u16 i;
+    for (i = 0; i < 64; i += 2) if (inw(base + i) != 0xFFFF) return 0;
+    return 1;
+}
+
+static int mem_free(u32 phys, u16 sel)
+{
+    u8 __far *w;
+    u16 i;
+    if (dh_phys2gdt(phys, 4096, sel)) return 0;
+    w = MK_FP(sel, 0);
+    for (i = 0; i < 4096; i += 16) if (w[i] != 0xFF) return 0;
+    return 1;
+}
+
 /* ---------------------------------------------------------------- init */
 static int hw_init(void)
 {
     int s, given = p.sock & 0x80;
     u16 i;
-    u8 __far *w;
 
     p.port = 0x3E0;
+    p.verbose = verbose;
+    a.verbose = verbose;
     p.sock = given ? (p.sock & 3) : 0;
-    if (pcic_detect(&p)) { dlog("no 82365-type socket controller at 3E0h"); return -1; }
+    if (pcic_detect(&p)) { dlog("no 82365-type socket controller at 3E0h (reads %02X)", p.rev); return -1; }
+    VL("socket controller at 3E0h, ID %02X", p.rev);
+    for (s = 0; s < 4; s++) {
+        PCIC t = p;
+        t.sock = (u8)s;
+        if (pcic_detect(&t)) continue;
+        VL("  socket %d: %s, status %02X power %02X control %02X windows %02X I/O %02X%02X-%02X%02X", s,
+           pcic_card_present(&t) ? (char *)"card" : (char *)"empty", pcic_rd(&t, 1), pcic_rd(&t, 2), pcic_rd(&t, 3),
+           pcic_rd(&t, 6), pcic_rd(&t, 9), pcic_rd(&t, 8), pcic_rd(&t, 11), pcic_rd(&t, 10));
+    }
     if (!given) {
         for (s = 0; s < 4; s++) {
             p.sock = (u8)s;
@@ -707,32 +864,69 @@ static int hw_init(void)
         dlog("socket %d is empty", p.sock);
         return -1;
     }
-    p.irq = (u8)irq;
 
     if (pcic_adopt(&p) == 0) {
-        dlog("socket %d already set up: I/O %Xh, IRQ %d (kept)", p.sock, p.iobase, p.irq);
-        irq = p.irq;
+        dlog("socket %d already set up by someone else: I/O %Xh, IRQ %d (kept)", p.sock, p.iobase, p.irq);
+        a.io = p.iobase;
+        if (p.irq) { irq_list[0] = p.irq; irq_list[1] = 0; n_irq = 2; }
     } else {
-        if (dh_phys2gdt(p.memwin, 4096, sel_attr)) { dlog("can't map MEMWINDOW %lXh", p.memwin); return -1; }
-        w = MK_FP(sel_attr, 0);
-        for (i = 0; i < 64; i++) if (w[i] != 0xFF) break;
-        if (i < 64) dlog("warning: MEMWINDOW %lXh is not empty", p.memwin);
-        p.attr = w;
-        if (pcic_power_up(&p)) { dlog("card in socket %d never became ready", p.sock); return -1; }
+        for (i = 0; i < n_mem; i++) {
+            if (mem_free(mem_list[i], sel_attr)) break;
+            VL("memory window %lXh: in use, skipped", mem_list[i]);
+        }
+        if (i == n_mem) { dlog("no free 4 KB memory window (MEMWINDOW)"); return -1; }
+        p.memwin = mem_list[i];
+        p.attr = MK_FP(sel_attr, 0);
+        VL("memory window %lXh for the card's attribute memory", p.memwin);
+        if (pcic_power_up(&p)) { dlog("card in socket %d never became ready (status %02X)", p.sock, pcic_rd(&p, 1)); return -1; }
+        VL("socket %d: powered at 5 V, card ready", p.sock);
         pcic_map_attr(&p, 1);
         pcic_read_cis(&p);
         pcic_map_attr(&p, 0);
         dlog("socket %d: card %04X/%04X, COR %Xh, config %d", p.sock, p.manf, p.card, p.cor, p.cfgidx);
         if (p.manf != 0x015F) { dlog("not a Cisco/Aironet card"); return -1; }
-        pcic_configure(&p);
-    }
-    a.io = p.iobase;
-    if (inw(a.io + A_EVSTAT) == 0xFFFF && inw(a.io + A_COMMAND) == 0xFFFF) {
-        dlog("no response at I/O %Xh", a.io);
-        return -1;
+        p.irq = 0;
+        for (i = 0; i < n_io; i++) {
+            u16 b = io_list[i];
+            int r;
+            if (b < 0x100 || (b & 0x3F)) { VL("I/O %Xh: not a 64-byte boundary, skipped", b); continue; }
+            pcic_iowin(&p, 0);
+            if (!ports_free(b)) { VL("I/O %Xh-%Xh: something answers there, skipped", b, b + 63); continue; }
+            p.iobase = b;
+            pcic_configure(&p);
+            a.io = b;
+            if ((r = airo_probe(&a)) == 0) { VL("I/O %Xh-%Xh: card answers", b, b + 63); break; }
+            VL("I/O %Xh: card does not answer there (%d), skipped", b, r);
+            pcic_iowin(&p, 0);
+        }
+        if (i == n_io) { dlog("no usable I/O window (IOBASE)"); return -1; }
     }
     if (airo_init(&a)) { dlog("card initialization failed (status %04X)", a.lasterr); return -1; }
     return 0;
+}
+
+static void wait_link(void)
+{
+    static StatusRid st;
+    u16 t;
+    for (t = 0; t < linkwait * 10; t++) {
+        airo_events(&a);
+        if (a.linkstat == LINK_ASSOC || a.linkstat == LINK_REASSOC) break;
+        delay_ms(100);
+    }
+    if (a.linkstat != LINK_ASSOC && a.linkstat != LINK_REASSOC) {
+        dlog("not associated after %u s (link status %04X); the driver keeps trying", linkwait, a.linkstat);
+        return;
+    }
+    if (airo_status(&a, &st) == 0) {
+        char ss[33], ap[17];
+        u16 l = st.SSIDlen > 32 ? 32 : st.SSIDlen;
+        fmemcpy(ss, st.SSID, l); ss[l] = 0;
+        fmemcpy(ap, st.apName, 16); ap[16] = 0;
+        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%%, %u Mb/s",
+             t / 10, t % 10, ss, ap, st.bssid[0][0], st.bssid[0][1], st.bssid[0][2], st.bssid[0][3], st.bssid[0][4],
+             st.bssid[0][5], st.channel, st.normalizedSignalStrength, st.currentXmitRate / 2);
+    }
 }
 
 static u16 init(u8 __far *rp)
@@ -741,48 +935,53 @@ static u16 init(u8 __far *rp)
     USHORT action;
     PMReq rq;
     ModCfg __far *m;
-    u16 sels[3];
+    u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say("\r\nAIROWL 0.1 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.2 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.2 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
-    p.iobase = 0x140;
-    p.memwin = 0xD0000UL;
-    irq = 0;
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
     sel_attr = sels[0]; sel_tx = sels[1]; sel_td = sels[2];
 
-    if (DosOpen("PROTMAN$", &h, &action, 0, 0, 1, 0x0042, 0)) { dlog("can't open PROTMAN$"); return 0x810C; }
+    if (DosOpen("PROTMAN$", &h, &action, 0, 0, 1, 0x0042, 0)) { dlog("can't open PROTMAN$ (PROTMAN.OS2 must load first)"); return 0x810C; }
     if (pm_call(h, 1, 0, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN: no configuration"); return 0x810C; }
     m = find_module((ModCfg __far *)rq.ptr1);
     if (!m) { DosClose(h); dlog("no PROTOCOL.INI section with DRIVERNAME = %s", DEVNAME); return 0x810C; }
     fmemcpy(cc.CcName, m->name, 16);
     parse_ini(m);
+    if (verbose) {
+        char nm[17];
+        fmemcpy(nm, m->name, 16); nm[16] = 0;
+        dlog("PROTOCOL.INI section [%s]", nm);
+        for (i = 0; i < n_io; i++) dlog("  I/O candidate %Xh", io_list[i]);
+        for (i = 0; i < n_irq; i++) dlog("  IRQ candidate %d%s", irq_list[i], irq_list[i] ? (char *)"" : (char *)" (polled)");
+    }
 
     if (hw_init()) { DosClose(h); return 0x810C; }
     fmemcpy(msc.MscPermStnAdr, a.mac, 6);
     fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
-    msc.MscInterrupt = irq;
 
-    if (irq) {
-        pcic_irq(&p, (u8)irq);
-        if (dh_setirq(FP_OFF(irq_entry), irq)) {
-            dlog("IRQ %d is taken, running polled", irq);
-            irq = 0;
-            pcic_irq(&p, 0);
-        }
+    irq = 0;
+    for (i = 0; i < n_irq; i++) {
+        if (irq_list[i] == 0) { VL("using polled mode"); break; }
+        if (try_irq(irq_list[i]) == 0) break;
     }
+    if (i == n_irq && !irq) dlog("no IRQ in the list works, running polled");
+    msc.MscInterrupt = irq;
     if (dh_settimer(FP_OFF(timer_entry))) dlog("warning: no timer");
     airo_irq_enable(&a, irq != 0);
 
     if (pm_call(h, 2, &cc, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN refused registration (%x)", rq.status); return 0x810C; }
     DosClose(h);
 
-    dlog("%s: I/O %Xh, %s%d, MAC %02X%02X%02X%02X%02X%02X, firmware %x.%x", (char *)DEVNAME, a.io,
+    dlog("%s: socket %d, I/O %Xh, %s%d, MAC %02X%02X%02X%02X%02X%02X, firmware %x.%x", (char *)DEVNAME, p.sock, a.io,
          irq ? (char *)"IRQ " : (char *)"polled", irq, a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4],
          a.mac[5], a.softver, a.softsub);
     if (a.ssid[0]) dlog("SSID \"%s\"%s", a.ssid, a.weplen[a.wepidx] ? (char *)", WEP on" : (char *)"");
+    if (linkwait) wait_link();
+    if (verbose >= 2) { say("  (pausing 10 s)\r\n"); delay_ms(10000); }
     initmode = 0;
     return 0x0100;
 }

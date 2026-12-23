@@ -153,8 +153,12 @@ def load(path, mu):
                 while True:                              # follow the chain unless additive
                     nxt = struct.unpack_from('<H', mu.mem_read(seg_lin + o, 2))[0]
                     if atype == 2: mu.mem_write(seg_lin + o, struct.pack('<H', tseg))
-                    elif atype == 3: mu.mem_write(seg_lin + o, struct.pack('<HH', toff, tseg))
-                    elif atype == 5: mu.mem_write(seg_lin + o, struct.pack('<H', toff))
+                    elif atype == 3:
+                        add = struct.unpack_from('<H', mu.mem_read(seg_lin + o, 2))[0] if rtype & 4 else 0
+                        mu.mem_write(seg_lin + o, struct.pack('<HH', (toff + add) & 0xFFFF, tseg))
+                    elif atype == 5:
+                        add = struct.unpack_from('<H', mu.mem_read(seg_lin + o, 2))[0] if rtype & 4 else 0
+                        mu.mem_write(seg_lin + o, struct.pack('<H', (toff + add) & 0xFFFF))
                     else: raise SystemExit('atype %d' % atype)
                     if rtype & 4 or nxt == 0xFFFF: break
                     o = nxt
@@ -162,7 +166,10 @@ def load(path, mu):
 
 # ------------------------------------------------------------------ the fake kernel
 class Env:
-    def __init__(s, drv, inifile):
+    def __init__(s, drv, inifile, opts=None):
+        opts = opts or {}
+        s.busy_io = opts.get('busy_io', ()); s.taken = opts.get('taken', ()); s.wired = opts.get('wired', set(range(16)))
+        s.noisy = opts.get('noisy', ()); s.autoirq = False; s.prevline = False; s.pending = False; s.inirq = False
         s.mu = mu = Uc(UC_ARCH_X86, UC_MODE_16)
         mu.mem_map(0, 0x100000)
         load(drv, mu)
@@ -186,6 +193,17 @@ class Env:
     # string I/O goes through the same helpers in unicorn, so this sees rep insw/outsw too
     def port_in(s, mu, port, size, ud):
         if port in (0x3E0, 0x3E1): return s.pcic.rd(port)
+        for b in s.busy_io:
+            if b <= port < b + 64: return 0x1234 if size == 2 else 0x34
+        if port in (0x21, 0xA1):                         # IMR: everything masked but what is registered
+            m = 0xFF
+            if s.irq and (s.irq[1] < 8) == (port == 0x21): m &= ~(1 << (s.irq[1] & 7))
+            return m
+        if port in (0x20, 0xA0):                         # IRR: noisy lines show a pending request
+            v = 0
+            for n in s.noisy:
+                if (n < 8) == (port == 0x20): v |= 1 << (n & 7)
+            return v
         if port in (0x40, 0x43):
             s.pit = (getattr(s, 'pit', 0) + 997) & 0xFFFF
             return (0xFFFF - s.pit) >> (8 if getattr(s, 'pithi', 0) else 0) & 0xFF if False else s.pitbyte()
@@ -208,7 +226,7 @@ class Env:
                         if value & 1: s.cis_into(sl << 4)
                         else: s.mu.mem_write(sl << 4, b'\xFF' * 4096)
             return
-        if port == 0x43: return
+        if port in (0x43, 0x20, 0xA0, 0x21, 0xA1): return
         io = s.pcic.iowin()
         if io is not None and io <= port < io + 64: s.card.wr(port - io, value)
 
@@ -221,6 +239,23 @@ class Env:
                 s.card.cor = (o, value)
 
     def lsl(s, mu, addr, size, ud):
+        if s.inirq and (mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)) == s.retaddr:
+            s.inirq = False                              # the kernel's IRET restores IF
+            mu.reg_write(UC_X86_REG_EFLAGS, mu.reg_read(UC_X86_REG_EFLAGS) | 0x200)
+        if s.autoirq and s.irq:
+            steer = s.pcic.r[s.pcic.cardsock][3] & 0x0F
+            line = bool(s.card.ev & s.card.inten) and steer == s.irq[1] and s.irq[1] in s.wired
+            if line and not s.prevline: s.pending = True     # edge triggered
+            s.prevline = line
+            if s.pending and not s.inirq and mu.reg_read(UC_X86_REG_EFLAGS) & 0x200:
+                s.pending = False; s.inirq = True
+                cs, ip = mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)
+                sp = mu.reg_read(UC_X86_REG_SP) - 4; ss = mu.reg_read(UC_X86_REG_SS)
+                mu.mem_write((ss << 4) + sp, struct.pack('<HH', ip, cs)); mu.reg_write(UC_X86_REG_SP, sp)
+                s.retaddr = (cs, ip); s.irqdelivered = getattr(s, 'irqdelivered', 0) + 1
+                mu.reg_write(UC_X86_REG_EFLAGS, mu.reg_read(UC_X86_REG_EFLAGS) & ~0x200)
+                mu.reg_write(UC_X86_REG_CS, CODE_SEG); mu.reg_write(UC_X86_REG_IP, s.irq[0])
+                return
         if mu.mem_read(addr, 2) == b'\x0f\x03':          # lsl ax, ax  -> segment limit
             ax = mu.reg_read(UC_X86_REG_AX)
             mu.reg_write(UC_X86_REG_AX, 0x7FFF if ax == CODE_SEG else 0x3FFF)
@@ -246,7 +281,10 @@ class Env:
         if addr == STOP: mu.emu_stop(); return
         if o == 0:                                       # DevHlp
             dl = mu.reg_read(UC_X86_REG_DL); ax = mu.reg_read(UC_X86_REG_AX); bx = mu.reg_read(UC_X86_REG_BX)
-            if dl == 0x1B: s.irq = (ax, bx); s.retf()
+            if dl == 0x1B:
+                if bx in s.taken: s.retf(cf=1)
+                else: s.irq = (ax, bx); s.retf()
+            elif dl == 0x1C: s.irq = None; s.prevline = False; s.retf()
             elif dl == 0x31: s.eoi += 1; s.retf()
             elif dl == 0x1D: s.timer = ax; s.retf()
             elif dl == 0x2D:
@@ -302,6 +340,7 @@ class Env:
         mu.mem_write((STK_SEG << 4) + sp, struct.pack('<HH', STOP & 0xF, (STOP >> 4)) + pushes)
         mu.reg_write(UC_X86_REG_SS, STK_SEG); mu.reg_write(UC_X86_REG_SP, sp)
         mu.reg_write(UC_X86_REG_DS, 0x4000); mu.reg_write(UC_X86_REG_ES, 0x4000)
+        mu.reg_write(UC_X86_REG_EFLAGS, 0x0202)
         for r, v in (regs or {}).items(): mu.reg_write(r, v)
         mu.reg_write(UC_X86_REG_CS, cs); mu.reg_write(UC_X86_REG_IP, ip)
         try:
@@ -355,7 +394,9 @@ def main():
         rp = RP_SEG << 4
         mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
         mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))          # DevHlp = 5000:0000
+        e.autoirq = True
         e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+        e.autoirq = False
         st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
         print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
         check(st == 0x0100, 'INIT status %04x' % st)
@@ -408,6 +449,8 @@ def main():
         rx = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes(range(100))
         e.card.inject(rx)
         if irqv:
+            check(e.eoi >= 1 and getattr(e, 'irqdelivered', 0) >= 1, 'IRQ self-test at load: interrupt arrived and was EOIed (%d delivered, %d EOI)' % (getattr(e, 'irqdelivered', 0), e.eoi))
+            e.eoi = 0
             e.call_far(CODE_SEG, e.irq[0])
             check(e.eoi == 1, 'EOI issued')
         else:
@@ -445,8 +488,42 @@ def main():
         st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
         ver = e.rd(data, 8)
         check(st == 0x0100 and ver[2:8] == MAC, 'status IOCtl returns the MAC')
+    scenarios(drv)
     print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
     return 1 if fails else 0
+
+def init_only(drv, keys, opts=None, show=False):
+    e = Env(drv, None, opts); mu = e.mu
+    build_ini(mu, [('DRIVERNAME', 'AIROWL$')] + keys)
+    rp = RP_SEG << 4
+    mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
+    mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))
+    e.autoirq = True
+    e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+    e.autoirq = False
+    e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
+    if show: print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
+    return e
+
+def scenarios(drv):
+    print('== resource search')
+    e = init_only(drv, [('IOBASE', 'AUTO'), ('INTERRUPT', 'AUTO')], {'busy_io': (0x140,), 'taken': (15,), 'wired': {11}, 'noisy': (9,)})
+    check(e.status == 0x0100 and e.pcic.iowin() == 0x240, 'IOBASE AUTO skips a busy 140h, takes 240h (got %s)' % (hex(e.pcic.iowin() or 0)))
+    check(e.irq and e.irq[1] == 11, 'INTERRUPT AUTO: 15 taken, 9 noisy, 11 wired -> IRQ 11 (got %s)' % (e.irq,))
+    check(e.card.inten == 0x1587, 'card interrupts on after the test')
+    e = init_only(drv, [('IOBASE', 0x140), ('INTERRUPT', 3)], {'wired': set()})
+    check(e.status == 0x0100 and e.irq is None and (e.pcic.r[1][3] & 15) == 0, 'IRQ 3 not wired -> falls back to polled')
+    e = init_only(drv, [('IOBASE', 'AUTO')], {'busy_io': tuple(range(0x100, 0x400, 0x40))})
+    check(e.status == 0x810C and 'no usable I/O window' in e.out, 'every I/O window busy -> refuses to load')
+    e = init_only(drv, [('INTERRUPT', 'AUTO'), ('MEMWINDOW', 'AUTO')], {'wired': set()})
+    check(e.status == 0x0100 and e.irq is None, 'no IRQ works at all -> polled')
+    e = init_only(drv, [('IOBASE', '0x140, 0x280'), ('INTERRUPT', '15,3,0')], {'busy_io': (0x140,), 'wired': {3}})
+    check(e.status == 0x0100 and e.pcic.iowin() == 0x280 and e.irq and e.irq[1] == 3, 'quoted lists "0x140, 0x280" / "15,3,0" -> 280h, IRQ 3')
+    print('== verbose build, LINKWAIT')
+    v = drv.replace('AIROWL.OS2', 'AIROWLV.OS2')
+    e = init_only(v, [('IOBASE', 'AUTO'), ('INTERRUPT', 'AUTO'), ('SSID', 'EMUNET'), ('WEPKEY1', '0102030405')],
+                  {'busy_io': (0x140,), 'taken': (15,), 'wired': {11}, 'noisy': (9,)}, show=True)
+    check(e.status == 0x0100 and 'associated after' in e.out and 'CIS 20 manufacturer' in e.out, 'verbose driver reports the search, the CIS and the association')
 
 if __name__ == '__main__':
     sys.exit(main())

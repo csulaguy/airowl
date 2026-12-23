@@ -158,11 +158,16 @@ typedef struct {
     u16 txpower;            /* 0 = card default */
     u16 softver, softsub;
     char prodname[17];
+    u8  verbose;
 } AIRO;
+
+extern CapabilityRid airo_cap;
+extern ConfigRid airo_cfg;
 
 int  airo_cmd(AIRO *a, u16 cmd, u16 p0, u16 p1, u16 p2, u16 *rsp0);
 int  airo_readrid(AIRO *a, u16 rid, void __far *buf, u16 len);
 int  airo_writerid(AIRO *a, u16 rid, void __far *buf, u16 len);
+int  airo_probe(AIRO *a);               /* 0 if a card answers commands at a->io */
 int  airo_init(AIRO *a);                /* reset, configure, enable MAC, allocate TX fids */
 int  airo_tx(AIRO *a, const u8 __far *hdr12, u16 len, const u8 __far *payload); /* payload = type + data */
 int  airo_tx_begin(AIRO *a, u16 total);  /* returns fid index or -1; total = whole frame length */

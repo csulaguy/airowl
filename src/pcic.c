@@ -127,6 +127,19 @@ int pcic_read_cis(PCIC *p)
         if (code == 0xFF) break;                    /* end of chain */
         if (code == 0x00) { o++; continue; }        /* null tuple */
         link = A(o + 1);
+        if (p->verbose) {
+            static const char *const nm[] = { "device", "checksum", "long link", "config", "config entry",
+                "version 1", "manufacturer", "function id", "function ext", "other" };
+            int k = code == 0x01 ? 0 : code == 0x10 ? 1 : code == 0x11 || code == 0x12 ? 2 : code == 0x1A ? 3 :
+                    code == 0x1B ? 4 : code == 0x15 ? 5 : code == 0x20 ? 6 : code == 0x21 ? 7 : code == 0x22 ? 8 : 9;
+            if (code == 0x15 && link > 4) {
+                char t[48];
+                u16 j, q = 0;
+                for (j = 4; j < link && q < sizeof(t) - 1; j++) { u8 c = A(o + 2 + j); if (c == 0xFF) break; t[q++] = c ? c : '/'; }
+                t[q] = 0;
+                dlog("  CIS %02x %s (%u bytes) \"%s\"", code, nm[k], link, t);
+            } else dlog("  CIS %02x %s (%u bytes)", code, nm[k], link);
+        }
         if (code == 0x20 && link >= 4) {            /* CISTPL_MANFID */
             p->manf = A(o + 2) | (A(o + 3) << 8);
             p->card = A(o + 4) | (A(o + 5) << 8);
@@ -174,4 +187,10 @@ void pcic_irq(PCIC *p, u8 irq)
 {
     p->irq = irq;
     pcic_wr(p, I365_INTCTL, I365_PC_RESET | I365_PC_IOCARD | (irq & 0x0F));
+}
+
+void pcic_iowin(PCIC *p, int on)
+{
+    u8 w = pcic_rd(p, I365_ADDRWIN);
+    pcic_wr(p, I365_ADDRWIN, on ? (w | I365_ENA_IO0) : (w & ~I365_ENA_IO0));
 }

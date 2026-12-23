@@ -17,6 +17,7 @@ typedef struct {
     u8  cfgidx;         /* configuration index written to the COR */
     u8  rev;            /* controller ID/revision register */
     u8  adopted;        /* card was already configured by someone else */
+    u8  verbose;
 } PCIC;
 
 u8   pcic_rd(PCIC *p, u8 reg);
@@ -29,5 +30,6 @@ int  pcic_map_attr(PCIC *p, int on);    /* attribute memory window at memwin */
 int  pcic_read_cis(PCIC *p);            /* manf/card id, COR address, first config index */
 int  pcic_configure(PCIC *p);           /* I/O window, IRQ steering, COR */
 void pcic_irq(PCIC *p, u8 irq);         /* change the steered IRQ (0 = off) */
+void pcic_iowin(PCIC *p, int on);       /* I/O window 0 on/off */
 
 #endif

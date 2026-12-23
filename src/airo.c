@@ -116,10 +116,47 @@ static int alloc_tx(AIRO *a, int i)
     return 0;
 }
 
-static ConfigRid cfg;       /* big: keep them off the (kernel) stack */
+ConfigRid airo_cfg;         /* big: keep them off the (kernel) stack */
+CapabilityRid airo_cap;
 static SsidRid ssid;
 static WepKeyRid wk;
-static CapabilityRid cap;
+#define cfg airo_cfg
+#define cap airo_cap
+#define V if (a->verbose) dlog
+
+static void hex6(char *o, const u8 __far *m)
+{
+    static const char h[] = "0123456789ABCDEF";
+    int i;
+    for (i = 0; i < 6; i++) { *o++ = h[m[i] >> 4]; *o++ = h[m[i] & 15]; if (i < 5) *o++ = ':'; }
+    *o = 0;
+}
+
+static void cpy(char *d, const char __far *s, int n)
+{
+    int i;
+    for (i = 0; i < n && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    while (i > 0 && d[i - 1] == ' ') d[--i] = 0;
+}
+
+/* a NOP with a short timeout: tells whether a card is decoding this I/O window */
+int airo_probe(AIRO *a)
+{
+    u16 n, st;
+    if (inw(a->io + A_EVSTAT) == 0xFFFF && inw(a->io + A_COMMAND) == 0xFFFF) return -1;
+    if (inw(a->io + A_EVSTAT) & EV_CMD) outw(a->io + A_EVACK, EV_CMD);
+    outw(a->io + A_COMMAND, CMD_NOP);
+    for (n = 0; n < 2000; n++) {
+        if (inw(a->io + A_EVSTAT) & EV_CMD) {
+            st = inw(a->io + A_STATUS);
+            outw(a->io + A_EVACK, EV_CMD);
+            return (st & 0xFF) == CMD_NOP ? 0 : -3;
+        }
+        delay_us(50);
+    }
+    return -2;
+}
 
 int airo_init(AIRO *a)
 {
@@ -142,6 +179,23 @@ int airo_init(AIRO *a)
         a->softver = cap.softVer;
         a->softsub = cap.softSubVer;
         dlog("card: %s firmware %x.%x", a->prodname, cap.softVer, cap.softSubVer);
+        if (a->verbose) {
+            char m[33], v[9], f[18], r[40];
+            int i, n = 0;
+            cpy(m, cap.manName, 32); cpy(v, cap.prodVer, 8); hex6(f, cap.factoryAddr);
+            for (i = 0; i < 8 && cap.supportedRates[i]; i++) {
+                u8 x = cap.supportedRates[i] & 0x7F;
+                if (x / 2 >= 10) r[n++] = '0' + x / 20;
+                r[n++] = '0' + (x / 2) % 10;
+                if (x & 1) { r[n++] = '.'; r[n++] = '5'; }
+                r[n++] = ' ';
+            }
+            r[n] = 0;
+            dlog("  maker \"%s\", product version \"%s\", product %x", m, v, cap.prodNum);
+            dlog("  factory MAC %s, radio type %x, country %x, rates %sMb/s", f, cap.radioType, cap.country, r);
+            dlog("  hardware %x caps %x, boot block %x, interface %x, software caps %x/%x", cap.hardVer, cap.hardCap,
+                 cap.bootBlockVer, cap.interfaceVer, cap.softCap, cap.extSoftCap);
+        }
     }
 
     fmemset(&cfg, 0, sizeof(cfg));
@@ -151,6 +205,23 @@ int airo_init(AIRO *a)
     }
     n = cfg.len < sizeof(cfg) ? cfg.len : sizeof(cfg);
     fmemcpy(a->mac, cfg.macAddr, 6);
+    if (a->verbose) {
+        char mac[18], nn[17];
+        hex6(mac, cfg.macAddr); cpy(nn, (char __far *)cfg.nodeName, 16);
+        dlog("card config (%u bytes): MAC %s, mode %x, auth %x, channel %u, tx power %u, power save %u, name \"%s\"",
+             cfg.len, mac, cfg.opmode, cfg.authType, cfg.channel, cfg.txPower, cfg.powerSaveMode, nn);
+        fmemset(&ssid, 0, sizeof(ssid));
+        if (airo_readrid(a, RID_SSID, &ssid, sizeof(ssid)) == 0) {
+            char s1[33];
+            int k;
+            for (k = 0; k < 3; k++) {
+                u16 l = ssid.ssids[k].len > 32 ? 32 : ssid.ssids[k].len;
+                if (!l) continue;
+                fmemcpy(s1, ssid.ssids[k].ssid, l); s1[l] = 0;
+                dlog("  SSID %d stored on the card: \"%s\"", k + 1, s1);
+            }
+        }
+    }
     cfg.opmode = a->adhoc ? MODE_STA_IBSS : MODE_STA_ESS;     /* 802.3 conversion on rx and tx */
     cfg.rmode = 0;                                            /* broadcast + multicast */
     cfg.powerSaveMode = 0;                                    /* constantly awake */
@@ -161,6 +232,8 @@ int airo_init(AIRO *a)
     else
         cfg.authType = AUTH_OPEN;
     if ((rc = airo_writerid(a, RID_CONFIG, &cfg, n)) != 0) { dlog("write config failed %x", rc); return -3; }
+    V("config written: %s, auth %x%s", a->adhoc ? (char *)"ad-hoc" : (char *)"infrastructure", cfg.authType,
+      a->channel ? (char *)", channel set" : (char *)"");
 
     if (a->ssid[0]) {
         u16 l = 0;
@@ -178,6 +251,7 @@ int airo_init(AIRO *a)
         fmemcpy(wk.key, a->wepkey[i], a->weplen[i]);
         wk.mac[0] = 1;
         if ((rc = airo_writerid(a, RID_WEP_TEMP, &wk, sizeof(wk))) != 0) dlog("WEP key %d failed %x", i, rc);
+        else V("WEP key %d: %u bits%s", i + 1, a->weplen[i] == 5 ? 40 : 104, a->wepperm ? (char *)", saved in flash" : (char *)"");
         if (a->wepperm) airo_writerid(a, RID_WEP_PERM, &wk, sizeof(wk));
     }
     if (a->weplen[a->wepidx & 3]) {
@@ -191,6 +265,7 @@ int airo_init(AIRO *a)
     if ((rc = airo_cmd(a, CMD_MAC_ENABLE, 0, 0, 0, 0)) != 0) { dlog("MAC enable failed %x", rc); return -5; }
     for (i = 0; i < NTXFID; i++)
         if ((rc = alloc_tx(a, i)) != 0) { dlog("TX buffer %d failed %d", i, rc); return -6; }
+    V("MAC enabled, %d transmit buffers %x %x %x", NTXFID, a->fid[0], a->fid[1], a->fid[2]);
     a->linkstat = IN(a, A_LINKSTAT);
     return 0;
 }

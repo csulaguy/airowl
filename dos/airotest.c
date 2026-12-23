@@ -86,6 +86,7 @@ int main(int argc, char **argv)
 
     printf("AIROTEST 0.1 - Aironet 340/350 bring-up without Card Services\n");
     p.sock = 0;
+    p.verbose = a.verbose = 1;
     if (pcic_detect(&p)) { printf("no 82365-type controller at 3E0h (ID %02X)\n", p.rev); return 2; }
     printf("controller ID %02X\n", p.rev);
     for (s = 0; s < 4; s++) {

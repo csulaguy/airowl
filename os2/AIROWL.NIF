@@ -146,6 +146,15 @@ optional = yes
 editable = yes
 help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."
 
+[CARDSERVICES]
+display = "Use Card Services (PCMCIA.SYS) when loaded"
+type = string
+strlength = 3
+set = "YES","NO"
+optional = yes
+editable = yes
+help = "YES (default): with PCMCIA.SYS loaded the card is set up through Card Services. NO: the driver sets the socket up itself."
+
 [ANTENNA]
 display = "Antennas"
 type = string

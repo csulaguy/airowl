@@ -58,11 +58,15 @@ int main(int argc, char **argv)
            s.ver >> 8, s.ver & 0xFF, s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5], s.io,
            s.irq ? "IRQ" : "polled", s.irq, s.sock, s.softver, s.softsub);
     printf("link: %s (%04X)\n", link(s.linkstat), s.linkstat);
+    printf("socket: %s%s\n", (s.rsv & 1) ? "through Card Services (PCMCIA.SYS)" : "set up directly (no Card Services)",
+           (s.rsv & 2) ? "" : ", NO CARD (removed, suspended or not inserted yet)");
     if (s.st.len) {
         int n = s.st.SSIDlen > 32 ? 32 : s.st.SSIDlen;
-        printf("SSID \"%.*s\"  AP \"%.16s\"  BSSID %02X:%02X:%02X:%02X:%02X:%02X  channel %u  rate %u%s Mb/s\n",
+        char chs[8];
+        if (s.channel) sprintf(chs, "%u", s.channel); else strcpy(chs, "?");
+        printf("SSID \"%.*s\"  AP \"%.16s\"  BSSID %02X:%02X:%02X:%02X:%02X:%02X  channel %s  rate %u%s Mb/s\n",
                n, s.st.SSID, s.st.apName, s.st.bssid[0][0], s.st.bssid[0][1], s.st.bssid[0][2],
-               s.st.bssid[0][3], s.st.bssid[0][4], s.st.bssid[0][5], s.channel ? s.channel : s.st.channel,
+               s.st.bssid[0][3], s.st.bssid[0][4], s.st.bssid[0][5], chs,
                s.st.currentXmitRate / 2, (s.st.currentXmitRate & 1) ? ".5" : "");
         printf("signal %u%%", s.sigpct);
         if (s.sigdbm) printf(" (-%u dBm)", s.sigdbm);

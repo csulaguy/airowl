@@ -7,8 +7,9 @@ An NDIS 2.0.1 driver for the **Cisco Aironet 340/350 PC Card** under **OS/2** (W
 IBM's own driver (CISCOPCM.OS2 0.91) needs Card Services and TIMER0.SYS, doesn't do WEP, and on a ThinkPad 755
 it mostly doesn't work. AIROWL replaces it.
 
-- **No Card Services.** It sets up the PC Card socket itself through the Intel 82365-compatible controller at
-  3E0h (as in the ThinkPad 7xx), reads the card's CIS and writes its configuration register.
+- **Card Services or none.** With IBM's `PCMCIA.SYS` loaded it is a normal Card Services client, so other PC Cards keep
+  working, and it copes with the card being pulled and put back and with suspend/resume. Without it, it sets up the
+  socket itself through the Intel 82365-compatible controller at 3E0h (as in the ThinkPad 7xx).
 - **IRQ or polled.** Polled mode runs off the system timer through DevHlp SetTimer, so **no TIMER0.SYS**. In IRQ mode the
   timer also picks up any interrupt that got lost.
 - **Finds its own resources.** `IOBASE` and `INTERRUPT` take a list or `AUTO`. A window is skipped if anything already
@@ -31,7 +32,8 @@ ping and internet working.
 | | |
 |---|---|
 | Works | INIT, PROTMAN registration, binding (TCP/IP), transmit, receive, IRQ and polled modes, WEP setup, status IOCtl |
-| Not yet | Coexisting with IBM's PC Card stack (`PCMCIA.SYS` + socket services: REM them for now), suspend/resume, hot swap, WPA (the card can't) |
+| New in 0.14, not yet hardware-tested | Card Services client mode (`PCMCIA.SYS` loaded): coexistence with other PC Cards, hot swap, suspend/resume |
+| Not yet | WPA (the card can't) |
 
 ## Download
 
@@ -54,8 +56,8 @@ Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image w
    ```
    DEVICE=C:\IBMCOM\MACS\AIROWL.OS2
    ```
-   Remove CISCOPCM.OS2 and TIMER0.SYS. For now, also REM IBM's PC Card stack (`PCMCIA.SYS`, the `IBM?SS??.SYS` socket
-   services, `VPCMCIA.SYS`, `AUTODRV2.SYS`).
+   Remove CISCOPCM.OS2 and TIMER0.SYS, and any Cisco entry in `AUTODRV2.INI`. IBM's PC Card stack (`PCMCIA.SYS`, the
+   `IBM?SS??.SYS` socket services) can stay: AIROWL then gets the card through Card Services when the protocols bind.
 3. In `C:\IBMCOM\PROTOCOL.INI`, add a section and point your protocols' `Bindings =` at it:
    ```
    [AIROWL_nif]
@@ -86,6 +88,7 @@ Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image w
 | `ADHOC`, `CHANNEL` | `"YES"` and 1-14 for ad-hoc |
 | `TXPOWER` | mW, one of the levels the card offers (350: 1 5 20 30 50 100) |
 | `ANTENNA` | `"BOTH"` (default: diversity, the card picks the better antenna per packet), `"RIGHT"` or `"LEFT"`. The setting stored on the card is replaced |
+| `CARDSERVICES` | `"NO"` sets the socket up directly even when `PCMCIA.SYS` is loaded |
 | `RATES` | Mb/s the card may use, `"1,2,5.5,11"`, or one value for a fixed rate. Default: every rate the card supports (whatever is stored on the card is replaced) |
 | `WEPSAVE` | `"YES"` also stores the keys in the card's flash |
 | `VERBOSE` | `"YES"`, or `"PAUSE"` to hold the screen 10 s after loading |

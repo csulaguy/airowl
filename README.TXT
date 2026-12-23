@@ -1,8 +1,10 @@
-AIROWL 0.13 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
+AIROWL 0.14 - Cisco Aironet 340/350 PC Card driver for OS/2 (NDIS 2.0.1)
 =======================================================================
 
-Sets the PC Card socket up itself (Intel 82365-compatible controller at 3E0h, as in the
-ThinkPad 7xx), so it needs no Card Services. Interrupt or polled operation. In interrupt mode
+With IBM's Card Services (PCMCIA.SYS) loaded it works through it like any PC Card driver, so
+CF cards, modems etc. keep working next to it, and it handles removal, reinsertion and suspend.
+Without Card Services it sets the socket up itself (82365-compatible controller at 3E0h, as in
+the ThinkPad 7xx). Interrupt or polled operation. In interrupt mode
 the system timer also picks up any interrupt that got lost. Sets SSID and WEP keys (40/104-bit)
 from PROTOCOL.INI; the card does the encryption.
 
@@ -24,11 +26,10 @@ Install under OS/2
   2. CONFIG.SYS: replace   DEVICE=C:\IBMCOM\MACS\CISCOPCM.OS2
                     with   DEVICE=C:\IBMCOM\MACS\AIROWL.OS2
      It must stay after DEVICE=C:\IBMCOM\PROTMAN.OS2.
-     For the first test REM out IBM's PC Card stack so nothing else touches the socket:
-       REM BASEDEV=PCMCIA.SYS /P
-       REM BASEDEV=IBM2SS01.SYS /D
-       REM DEVICE=C:\OS2\MDOS\VPCMCIA.SYS
-       REM DEVICE=C:\OS2\BOOT\AUTODRV2.SYS C:\OS2\AUTODRV2.INI
+     IBM's PC Card stack (PCMCIA.SYS, IBM2SS01.SYS, ...) can stay. With it, the card is set up
+     when the protocols bind (during NETBIND), not while CONFIG.SYS loads. Don't let anything
+     else claim the Aironet: no CISCOPCM.OS2, and no Cisco entry in AUTODRV2.INI.
+     Without Card Services (or with CARDSERVICES = "NO") the driver sets the socket up at boot.
      TIMER0.SYS is not needed.
   3. PROTOCOL.INI: add the [AIROWL_nif] section from PROTOCOL.SNP and change the protocol's
      Bindings line from CISCO350_nif (or whatever it was) to AIROWL_nif.
@@ -53,6 +54,7 @@ PROTOCOL.INI keywords
   ADHOC      "YES" for ad-hoc;  CHANNEL = 1-14 (ad-hoc)
   TXPOWER    transmit power in mW, one of the levels the card offers (350: 1 5 20 30 50 100)
   ANTENNA    "BOTH" (default, diversity), "RIGHT" or "LEFT"
+  CARDSERVICES  "NO": set the socket up directly even when PCMCIA.SYS is loaded
   RATES      Mb/s the card may use, "1,2,5.5,11" or e.g. 11 (fixed); default: all the card supports
   WEPSAVE    "YES" also writes the keys into the card's flash (default: RAM only)
   VERBOSE    "YES": print every step while loading (socket registers, CIS tuples, each I/O and

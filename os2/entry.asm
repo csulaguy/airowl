@@ -14,6 +14,10 @@ _devhdr dd      -1                      ; next driver
         dw      0                       ; no IDC
         db      'AIROWL$ '
         dw      0, 0, 0, 0
+        public  _cs_entry, _cs_dx, _cs_cf
+_cs_entry dd    0                       ; PCMCIA$ protect-mode IDC entry
+_cs_dx  dw      0
+_cs_cf  dw      0
 _DATA   ends
 CONST   segment word public use16 'DATA'
 CONST   ends
@@ -28,7 +32,8 @@ _TEXT   segment word public use16 'CODE'
         extrn   _strat_c:near
         extrn   _irq_c:near
         extrn   _timer_c:near
-        public  _irq_entry, _timer_entry
+        extrn   _cscb_c:near
+        public  _irq_entry, _timer_entry, _cs_call, _cs_cb_entry
 
 ; ES:BX = request packet
 strat_entry proc far
@@ -86,6 +91,67 @@ _timer_entry proc far
         pop     ds
         retf
 _timer_entry endp
+
+; u16 cs_call(u16 ax, u16 handle, void far *arg, u16 len)   (cdecl, near)
+; Card Services through PCMCIA$'s IDC entry, PC Card register binding: AH=AFh AL=function, DX=handle,
+; ES:BX=arguments, CX=their length, DI:SI=our callback (RegisterClient). Carry = error, AX = status.
+; As 3Com's ELPC3 does it: our own DS on the call; the callee loads its own.
+_cs_call proc near
+        push    bp
+        mov     bp, sp
+        push    bx
+        push    cx
+        push    dx
+        push    si
+        push    di
+        push    es
+        push    ds
+        mov     si, offset _TEXT:_cs_cb_entry
+        mov     di, cs
+        les     bx, [bp+8]
+        mov     cx, [bp+12]
+        mov     dx, [bp+6]
+        mov     ax, [bp+4]
+        sti
+        call    dword ptr ds:_cs_entry
+        pop     ds
+        mov     _cs_dx, dx
+        sbb     cx, cx
+        mov     _cs_cf, cx
+        pop     es
+        pop     di
+        pop     si
+        pop     dx
+        pop     cx
+        pop     bx
+        pop     bp
+        ret
+_cs_call endp
+
+; Card Services event callback: AL = event, CX = socket, DX = info
+_cs_cb_entry proc far
+        push    ds
+        push    es
+        push    fs
+        push    gs
+        pushad
+        mov     bx, DGROUP
+        mov     ds, bx
+        xor     ah, ah
+        push    dx
+        push    cx
+        push    ax
+        call    _cscb_c
+        add     sp, 6
+        popad
+        pop     gs
+        pop     fs
+        pop     es
+        pop     ds
+        xor     ax, ax
+        clc
+        retf
+_cs_cb_entry endp
 
 _TEXT   ends
         end

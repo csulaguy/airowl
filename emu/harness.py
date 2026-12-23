@@ -66,7 +66,7 @@ class Card:
         struct.pack_into('<H', st, 12, 40)                          # raw signal 40
         struct.pack_into('<H', st, 14, 7); st[16:23] = b'EMUNET\0'
         st[123] = 95                                                # noise -95 dBm
-        struct.pack_into('<H', st, 98, 0)                           # status channel: 0 in infrastructure
+        struct.pack_into('<H', st, 98, 6)                           # status channel
         acfg = bytearray(cfg); struct.pack_into('<H', acfg, 102, 6); struct.pack_into('<H', acfg, 116, 30)
         rssi = bytearray(514); struct.pack_into('<H', rssi, 0, 514)
         for i in range(256): rssi[2 + 2 * i] = min(100, i * 2); rssi[3 + 2 * i] = max(10, 100 - i)
@@ -189,6 +189,9 @@ class Env:
         s.pcic, s.card = PCIC(), Card()
         s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}; s.uv = []; s.uvfree = 0; s.ininit = False; s.ring0_in_init = 0; s.dosw_irq = 0; s.irqstack = []
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
+        s.cs = opts.get('cs'); s.cs_async = opts.get('cs_async', False); s.cslog = []; s.cscb = None; s.chain = None
+        s.cs_pending = []; s.blocks = 0; s.runs = 0; s.pcic_touch = 0; s.cs_io = None; s.cs_irq = 0
+        s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}
         s.ini = inifile
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
         mu.hook_add(UC_HOOK_CODE, s.stub, begin=STUB_SEG << 4, end=(STUB_SEG << 4) + 0xFFF)
@@ -205,7 +208,7 @@ class Env:
 
     # string I/O goes through the same helpers in unicorn, so this sees rep insw/outsw too
     def port_in(s, mu, port, size, ud):
-        if port in (0x3E0, 0x3E1): return s.pcic.rd(port)
+        if port in (0x3E0, 0x3E1): s.pcic_touch += 1; return s.pcic.rd(port)
         for b in s.busy_io:
             if b <= port < b + 64: return 0x1234 if size == 2 else 0x34
         if port in (0x21, 0xA1):                         # IMR: everything masked but what is registered
@@ -232,6 +235,7 @@ class Env:
         return (s.pitc & 0xFF) if s.pitflip else (s.pitc >> 8)
     def port_out(s, mu, port, size, value, ud):
         if port in (0x3E0, 0x3E1):
+            s.pcic_touch += 1
             s.pcic.wr(port, value & 0xFF)
             if port == 0x3E1 and (s.pcic.idx & 0x3F) == 6:      # memory window 0 on/off
                 for sl, phys in s.selmap.items():
@@ -327,8 +331,22 @@ class Env:
                     else: mu.mem_write(sel << 4, s.rd(phys, cx or 0x10000))
                     mu.reg_write(UC_X86_REG_ES, sel); mu.reg_write(UC_X86_REG_BX, 0); s.retf()
             elif dl == 0x27: s.retf()                    # VerifyAccess ok
+            elif dl == 0x2A:                             # AttachDD
+                ds = mu.reg_read(UC_X86_REG_DS); nm = s.rd((ds << 4) + bx, 8); di = mu.reg_read(UC_X86_REG_DI)
+                if s.cs and nm == b'PCMCIA$ ':
+                    mu.mem_write((ds << 4) + di, struct.pack('<6H', 0, 0, 0, 0x800, STUB_SEG, 0x4800)); s.retf()
+                else: s.retf(cf=1)
+            elif dl == 0x04:                             # ProcBlock
+                s.blocks += 1
+                if s.cs_pending:
+                    ev, s.cs_pending = s.cs_pending, []
+                    s.chain = {'ev': ev, 'ax': 0, 'dx': mu.reg_read(UC_X86_REG_DX), 'cf': 0}; s.chain_next()
+                else: s.retf(cf=1)                      # timed out
+            elif dl == 0x05: s.runs += 1; s.retf()       # ProcRun
             else: print('  DevHlp %02x not modelled' % dl); s.retf(cf=1)
             return
+        if o == 0x800: s.cardservices(); return
+        if o == 0x810: s.chain_next(); return
         ordn = (o - 0x100) // 4
         if ordn == 138:                                  # DosWrite(h, buf, len, pwritten)
             if s.irqstack and mu.reg_read(UC_X86_REG_SP) <= s.irqstack[-1]: s.dosw_irq += 1   # traps on real OS/2
@@ -361,6 +379,77 @@ class Env:
                 print('  protocol dispatch %d called' % k); s.retf(0, 0)
         else:
             print('  unexpected stub %04x' % o); mu.emu_stop()
+
+    # ---------------------------------------------------------- fake Card Services (PCMCIA.SYS)
+    def chain_next(s):
+        """deliver queued callbacks one by one (each returns to 5000:0810), then return to the caller"""
+        mu = s.mu; c = s.chain
+        if c['ev']:
+            ev, sock = c['ev'].pop(0)
+            sp = mu.reg_read(UC_X86_REG_SP) - 4; ss = mu.reg_read(UC_X86_REG_SS)
+            mu.mem_write((ss << 4) + sp, struct.pack('<HH', 0x810, STUB_SEG)); mu.reg_write(UC_X86_REG_SP, sp)
+            mu.reg_write(UC_X86_REG_AX, ev); mu.reg_write(UC_X86_REG_CX, sock); mu.reg_write(UC_X86_REG_DX, 0)
+            mu.reg_write(UC_X86_REG_DS, s.cscbds)
+            mu.reg_write(UC_X86_REG_CS, s.cscb[0]); mu.reg_write(UC_X86_REG_IP, s.cscb[1])
+        else:
+            s.chain = None
+            mu.reg_write(UC_X86_REG_DX, c['dx']); s.retf(ax=c['ax'], cf=c['cf'])
+    def cis_tuples(s):
+        t, o = [], 0
+        while o < len(CIS) and CIS[o] != 0xFF:
+            t.append((o, CIS[o], CIS[o + 2:o + 2 + CIS[o + 1]])); o += 2 + CIS[o + 1]
+        return t
+    def cardservices(s):
+        mu = s.mu; ax = mu.reg_read(UC_X86_REG_AX); fn = ax & 0xFF
+        es, bx, cx = mu.reg_read(UC_X86_REG_ES), mu.reg_read(UC_X86_REG_BX), mu.reg_read(UC_X86_REG_CX)
+        arg = (es << 4) + bx; a = bytearray(s.rd(arg, cx)); s.cslog.append(fn); s.cs_args[fn] = bytes(a)
+        def ok(dx=None):
+            mu.mem_write(arg, bytes(a))
+            if dx is not None: mu.reg_write(UC_X86_REG_DX, dx)
+            s.retf(ax=0, cf=0)
+        def bad(code): s.retf(ax=code, cf=1)
+        if ax >> 8 != 0xAF: return bad(0x15)
+        sock = struct.unpack_from('<H', a, 0)[0] if cx >= 2 else 0
+        present = s.pcic.cardsock in range(4)
+        if fn == 0x10:                                   # RegisterClient
+            s.cscb = (mu.reg_read(UC_X86_REG_DI), mu.reg_read(UC_X86_REG_SI)); s.cscbds = struct.unpack_from('<H', a, 6)[0]
+            ev = ([(0x40, s.pcic.cardsock)] if present else []) + [(0x82, 0)]
+            if s.cs_async: s.cs_pending = ev; mu.reg_write(UC_X86_REG_DX, 0x55); return s.retf(ax=0, cf=0)
+            s.chain = {'ev': ev, 'ax': 0, 'dx': 0x55, 'cf': 0}; return s.chain_next()
+        if fn in (0x07, 0x0A, 0x0D):                     # tuples
+            if not present or sock != s.pcic.cardsock: return bad(0x02)
+            tl = s.cis_tuples()
+            if fn == 0x0D:
+                cur = struct.unpack_from('<I', a, 0x0C)[0]
+                data = [d for o, c, d in tl if o == cur][0][a[5]:]
+                mx = struct.unpack_from('<H', a, 0x10)[0]; n = min(len(data), mx)
+                struct.pack_into('<H', a, 0x12, n); a[0x14:0x14 + n] = bytes(data[:n]); return ok()
+            start = 0 if fn == 0x07 else struct.unpack_from('<I', a, 0x0C)[0] + 1
+            for o, c, d in tl:
+                if o >= start and (a[4] == 0xFF or c == a[4]):
+                    struct.pack_into('<I', a, 0x0C, o); a[0x10] = c; a[0x11] = len(d); return ok()
+            return bad(0x1F)                             # no more items
+        if fn == 0x1F:                                   # RequestIO
+            base = struct.unpack_from('<H', a, 2)[0]
+            if base == 0: base = 0x340
+            if base in s.cs_refuse_io or any(b <= base < b + 64 for b in s.busy_io): return bad(0x03)
+            s.cs_io = base; struct.pack_into('<H', a, 2, base)
+            r = s.pcic.r[sock]; stop = base + a[4] - 1
+            r[8], r[9], r[10], r[11] = base & 0xFF, base >> 8, stop & 0xFF, stop >> 8; r[6] |= 0x40
+            return ok()
+        if fn == 0x20:                                   # RequestIRQ
+            mask = struct.unpack_from('<H', a, 6)[0]
+            for n in range(16):
+                if mask & (1 << n) and n not in s.taken: a[4] = n; s.cs_irq = n; return ok()
+            return bad(0x1E)
+        if fn == 0x30:                                   # RequestConfiguration
+            base = struct.unpack_from('<I', a, 8)[0]; s.card.cor = (base, a[0x0F])
+            s.pcic.r[sock][3] = 0x60 | (s.cs_irq if a[2] & 2 else 0); s.pcic.r[sock][2] = 0x90
+            return ok()
+        if fn == 0x1E: s.pcic.r[sock][3] = 0; return ok()
+        if fn == 0x1B: s.pcic.r[sock][6] &= ~0x40; s.cs_io = None; return ok()
+        if fn == 0x1C: s.cs_irq = 0; return ok()
+        return bad(0x15)
 
     def call_far(s, cs, ip, pushes=b'', regs=None):
         mu = s.mu
@@ -536,10 +625,11 @@ def main():
         logt = (logb[hd:] + logb[:hd]).replace(b'\0', b'').decode('latin1')
         check('tx FFFFFFFFFFFF <- 004096123456 type 0806 len 45' in logt and 'rx 004096123456' in logt, 'packet trace with hex dump in the status log')
         if '-v' in sys.argv: print(logt[-900:])
-        check(ch == 6 and txp == 30 and lv[:6] == (1, 5, 20, 30, 50, 100), 'status: channel 6 from actual config, 30 mW, levels %s' % (lv,))
+        check(ch == 6 and txp == 30 and lv[:6] == (1, 5, 20, 30, 50, 100), 'status: channel 6 from the status record, 30 mW, levels %s' % (lv,))
         check(rts[:2] == b'\x82\x84', 'status: allowed rates from actual config')
         check(pct == 80 and dbm == 60 and nz == 95, 'status: signal 80%% -60 dBm from the card table, noise -95 (got %d %d %d)' % (pct, dbm, nz))
     scenarios(drv)
+    cs_scenarios(drv)
     print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
     return 1 if fails else 0
 
@@ -558,6 +648,135 @@ def init_only(drv, keys, opts=None, show=False, prerx=None):
     e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
     if show: print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
     return e
+
+# ------------------------------------------------------------------ Card Services client
+def cs_init(drv, keys, opts):
+    e = Env(drv, None, opts); mu = e.mu
+    build_ini(mu, [('DRIVERNAME', 'AIROWL$')] + keys)
+    rp = RP_SEG << 4
+    mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20); mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))
+    e.ininit = True
+    e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+    e.ininit = False
+    e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
+    return e
+
+def cs_bind(e):
+    mu = e.mu
+    ccb = e.rd(e.far(e.registered), 64)
+    e.sysreq = struct.unpack_from('<I', ccb, 0x24)[0]
+    e.scp = e.far(struct.unpack_from('<I', ccb, 0x28)[0])
+    udp = e.far(struct.unpack_from('<I', ccb, 0x30)[0])
+    pbase, ldp = fake_protocol(mu)
+    mu.mem_write(pbase + 0x34, struct.pack('<I', ldp)); mu.mem_write(pbase + 0x20, struct.pack('<HH', 9, 0x4321))
+    mu.mem_write(BUF_SEG << 4, b'\0' * 4)
+    e.autoirq = True
+    r = e.pascal(e.sysreq, ((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2))
+    e.autoirq = False
+    e.genreq, e.txchain = struct.unpack_from('<2I', e.rd(udp + 4, 8))
+    return r
+
+def cs_tx(e, n):
+    f = bytes.fromhex('ffffffffffff') + MAC + b'\x08\x06' + bytes([n]) * 40
+    tx = BUF_SEG << 4
+    e.mu.mem_write(tx + 0x300, f)
+    e.mu.mem_write(tx, struct.pack('<HIH', 0, 0, 1) + struct.pack('<BBHI', 2, 0, len(f), (BUF_SEG << 16) | 0x300))
+    r = e.pascal(e.txchain, (9, 2), (n, 2), ((BUF_SEG << 16), 4), (0, 2))
+    return r, f
+
+def cs_log(e):
+    rp = RP_SEG << 4; data = 0x8C000
+    e.mu.mem_write(rp, bytes([29, 0, 0x10]) + b'\0' * 26)
+    e.mu.mem_write(rp + 13, bytes([0x91, 1])); e.mu.mem_write(rp + 19, struct.pack('<HH', 0, data >> 4))
+    e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+    logb = bytes(e.rd(data + 244, 8192)); hd = struct.unpack('<H', e.rd(data + 242, 2))[0]
+    e.statflags = e.rd(data + 23, 1)[0]
+    return (logb[hd:] + logb[:hd]).replace(b'\0', b'').decode('latin1')
+
+def cs_event(e, ev, sock):
+    e.autoirq = False
+    e.call_far(e.cscb[0], e.cscb[1], regs={UC_X86_REG_AX: ev, UC_X86_REG_CX: sock, UC_X86_REG_DX: 0, UC_X86_REG_DS: e.cscbds})
+
+def cs_rx(e, tag):
+    rx = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes([tag]) * 60
+    e.lookahead.clear(); e.card.inject(rx)
+    e.call_far(CODE_SEG, e.irq[0] if e.irq else e.timer)
+    return len(e.lookahead) == 1 and e.lookahead[0][3] == rx
+
+def cs_scenarios(drv):
+    print('== Card Services (PCMCIA.SYS) client')
+    keys = [('INTERRUPT', '10,0'), ('SSID', 'EMUNET')]
+    e = cs_init(drv, keys, {'cs': True})
+    print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
+    check(e.status == 0x0100 and e.registered is not None, 'INIT with Card Services present: loads and registers with PROTMAN')
+    check(e.pcic_touch == 0 and e.irq is None and not e.card.enabled, 'INIT leaves the socket alone (no 82365 access, no SetIRQ, card untouched)')
+    check(cs_bind(e) == 0, 'Bind')
+    lg = cs_log(e)
+    if '-v' in sys.argv: print(lg[-1500:])
+    check(e.cslog[:1] == [0x10] and {0x07, 0x0D, 0x1F, 0x20, 0x30} <= set(e.cslog), 'Bind: RegisterClient, tuples, RequestIO/IRQ/Configuration (%s)' % ' '.join('%02X' % x for x in e.cslog))
+    check(e.pcic_touch == 0, 'still no direct socket controller access')
+    check(e.card.cor == (0x3E0, 0x41), 'configuration: COR 3E0h from the CONFIG tuple, index 1 + level IRQ (%s)' % (e.card.cor,))
+    cfg = e.cs_args[0x30]
+    check(cfg[4] == 50 and cfg[7] == 2 and cfg[2] & 2, 'configuration: 5 V, memory+I/O interface, IRQ steering on')
+    io = e.cs_args[0x1F]
+    check(io[4] == 64 and io[5] == 0x08 and io[10] == 6, 'RequestIO: 64 ports, 16-bit, 6 address lines')
+    check(e.cs_io == 0x140 and e.card.enabled and bytes(e.card.rids[0xFF11][4:10]) == b'EMUNET', 'card at I/O 140h (IOBASE default), MAC enabled, SSID written')
+    check(e.irq is not None and e.irq[1] == 10 and e.card.inten == 0x1587, 'IRQ 10 from Card Services hooked, card interrupts on')
+    check(e.rd(e.scp + 0x14, 6) == MAC, 'MAC address filled in at Bind')
+    check('(Card Services)' in lg and 'IRQ 10' in lg, 'log says the card came up through Card Services')
+    check(e.statflags & 3 == 3, 'status IOCtl: Card Services mode, card present')
+    r, f = cs_tx(e, 1)
+    check(r == 0 and e.card.sent[-1] == f, 'transmit')
+    check(cs_rx(e, 1), 'receive through the interrupt')
+    # card pulled
+    old = e.card; n_sent = len(old.sent)
+    cs_event(e, 0x05, e.pcic.cardsock)
+    e.pcic.cardsock = 9
+    check({0x1E, 0x1B, 0x1C} <= set(e.cslog[-3:]), 'removal: configuration, I/O and IRQ released')
+    r, f = cs_tx(e, 2)
+    check(r != 0 and len(old.sent) == n_sent, 'transmit with the card gone fails cleanly')
+    e.call_far(CODE_SEG, e.timer); e.call_far(CODE_SEG, e.irq[0])
+    lg = cs_log(e)
+    check('card removed' in lg and e.statflags & 3 == 1, 'removal logged; status: no card')
+    # card back
+    e.card = Card(); e.pcic.cardsock = 1
+    cs_event(e, 0x40, 1)
+    check(e.card.enabled and e.cs_io == 0x140 and e.card.inten == 0x1587, 'reinsertion: set up again at the same I/O and IRQ')
+    r, f = cs_tx(e, 3)
+    check(r == 0 and e.card.sent and e.card.sent[-1] == f, 'transmit after reinsertion')
+    check(cs_rx(e, 3), 'receive after reinsertion')
+    # suspend / resume: card loses its state
+    cs_event(e, 0x0C, 0)
+    r, f = cs_tx(e, 4)
+    check(r != 0, 'suspended: hands off the card')
+    e.card = Card(); e.card.cor = (0x3E0, 0x41)
+    cs_event(e, 0x0B, 0)
+    r, f = cs_tx(e, 5)
+    check(e.card.enabled and r == 0 and e.card.sent and e.card.sent[-1] == f, 'resume: card set up again, transmit works')
+    # registration callbacks delivered while Bind is blocked
+    e = cs_init(drv, keys, {'cs': True, 'cs_async': True})
+    cs_bind(e)
+    check(e.blocks >= 1 and e.card.enabled and e.irq and e.irq[1] == 10, 'events delivered during ProcBlock: card set up, IRQ hooked')
+    # no card at boot, inserted later (interrupt context: no SetIRQ there, so polled)
+    e = cs_init(drv, keys, {'cs': True}); e.pcic.cardsock = 9
+    check(cs_bind(e) == 0 and not e.card.enabled and 'no Aironet card yet' in cs_log(e), 'Bind with an empty socket succeeds and says so')
+    e.pcic.cardsock = 1
+    cs_event(e, 0x40, 1)
+    check(e.card.enabled and e.irq is None and 0x1C in e.cslog, 'inserted later: set up, IRQ handed back, polled')
+    check(cs_rx(e, 7), 'receive (polled) after late insertion')
+    # Card Services can't give the listed window
+    e = cs_init(drv, [('IOBASE', '0x140,0x280')] + keys, {'cs': True, 'cs_refuse_io': (0x140,)})
+    cs_bind(e)
+    check(e.cs_io == 0x280 and e.card.enabled, 'I/O 140h refused by Card Services -> 280h from the list')
+    # not an Aironet
+    global CIS
+    save = CIS; CIS = CIS[:7] + [0x01, 0x01] + CIS[9:]
+    e = cs_init(drv, keys, {'cs': True}); cs_bind(e)
+    check(not e.card.enabled and 0x1F not in e.cslog, 'another make of card in the socket is left alone')
+    CIS = save
+    # forced direct mode
+    e = cs_init(drv, [('CARDSERVICES', 'NO'), ('IOBASE', 0x140), ('INTERRUPT', 0)], {'cs': True})
+    check(e.status == 0x0100 and e.pcic_touch > 0 and e.card.enabled and not e.cslog, 'CARDSERVICES = "NO": socket set up directly as before')
 
 def scenarios(drv):
     print('== resource search')

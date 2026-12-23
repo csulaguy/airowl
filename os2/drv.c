@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause
  * AIROWL.OS2 - NDIS 2.0.1 MAC driver for the Cisco Aironet 340/350 PC Card, OS/2 2.x-4.x.
- * Brings the socket up itself (82365-compatible controller), no Card Services needed. Interrupt
- * or polled operation; in interrupt mode the system timer also catches lost interrupts. */
+ * With IBM's Card Services (PCMCIA.SYS) loaded it is a Card Services client, like any PC Card driver;
+ * without it, it brings the socket up itself (82365-compatible controller). Interrupt or polled
+ * operation; in interrupt mode the system timer also catches lost interrupts. */
 #define INCL_DOSFILEMGR
 #define INCL_DOSDEVICES
 #define INCL_DOSDEVIOCTL
@@ -13,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 13
+#define DRV_MINOR 14
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -42,6 +43,55 @@ static void dh_eoi(u16 irq)
     _asm {
         mov ax, irq
         mov dl, 31h
+        call dword ptr DevHlp
+    }
+}
+
+static int dh_attachdd(const char __far *name, u16 __far *tab)
+{
+    int r;
+    u16 n = FP_OFF(name), t = FP_OFF(tab);       /* both in DGROUP */
+    _asm {
+        push di
+        mov bx, n
+        mov di, t
+        mov dl, 2Ah
+        call dword ptr DevHlp
+        sbb ax, ax
+        mov r, ax
+        pop di
+    }
+    return r;
+}
+
+/* ProcBlock / ProcRun, task time only (Block) */
+static int dh_block(u32 id, u32 ms)
+{
+    int r;
+    u16 ih = (u16)(id >> 16), il = (u16)id, mh = (u16)(ms >> 16), ml = (u16)ms;
+    _asm {
+        push di
+        mov ax, ih
+        mov bx, il
+        mov di, mh
+        mov cx, ml
+        mov dh, 0
+        mov dl, 4
+        call dword ptr DevHlp
+        sbb ax, ax
+        mov r, ax
+        pop di
+    }
+    return r;
+}
+
+static void dh_run(u32 id)
+{
+    u16 ih = (u16)(id >> 16), il = (u16)id;
+    _asm {
+        mov ax, ih
+        mov bx, il
+        mov dl, 5
         call dword ptr DevHlp
     }
 }
@@ -181,6 +231,10 @@ static void popf(u16 f)
 static AIRO a;
 static PCIC p;
 static u8 initmode = 1;
+static u8 cardok;                       /* card configured and safe to touch */
+static u8 csmode;                       /* socket handled by Card Services */
+static u8 nocs, csreg, csregdone, cs_have, cs_inbind;
+static void cs_register(void);
 static volatile u8 inint;          /* inside service(): interrupt or timer context */
 static u16 irq;                     /* 0 = polled */
 static u16 sel_attr, sel_tx, sel_td;
@@ -450,6 +504,7 @@ void __cdecl irq_c(void)
         dh_eoi(irq);
         return;
     }
+    if (!cardok) { dh_eoi(irq); return; }   /* card removed or suspended */
     cnt.ints++;
     irqseen = 1;
     airo_irq_enable(&a, 0);             /* card drops its request line */
@@ -464,7 +519,7 @@ void __cdecl irq_c(void)
 
 void __cdecl timer_c(void)
 {
-    if (busy || initmode) return;
+    if (busy || initmode || !cardok) return;
     if (irq) {
         /* interrupt mode: if events are waiting and no interrupt came in a whole tick, it was lost */
         if (!irqseen && (inw(a.io + A_EVSTAT) & STATUS_INTS)) {
@@ -491,6 +546,7 @@ static u16 NDIS_PASCAL __loadds SysReq(u32 p1, u32 p2, u16 p3, u16 op, u16 ds)
 {
     (void)p3; (void)ds;
     if (op == 2) {                      /* Bind */
+        if (csmode && !csreg) cs_register();
         protcc = (CommChar __far *)p1;
         lwr = (ProtLwrDisp __far *)protcc->CcLDp;
         protds = protcc->CcDataSeg;
@@ -577,6 +633,7 @@ static u16 NDIS_PASCAL __loadds TxChain(u16 protid, u16 handle, void __far *txd,
     (void)protid; (void)handle; (void)ds;
     for (i = 0; i < t->count && i < 8; i++) total += t->blk[i].len;
     if (total < 14 || total > 1514) { cnt.txfail++; return NDIS_INVALID_PARAM; }
+    if (!cardok) { cnt.txfail++; return NDIS_GENERAL_FAILURE; }     /* no card in the socket */
 
     f = pushf_cli();
     if (t->immedlen) fmemcpy(txbuf, t->immedptr, t->immedlen);
@@ -685,11 +742,12 @@ static u16 do_ioctl(u8 __far *rp)
     stat.io = a.io; stat.irq = irq; stat.sock = p.sock;
     stat.linkstat = a.linkstat; stat.softver = a.softver; stat.softsub = a.softsub;
     stat.bound = bound; stat.opened = opened; stat.indoff = indoff;
+    stat.rsv = (u8)(csmode | (cardok << 1));
     fmemcpy(&stat.rx, &cnt, sizeof(cnt));
     f = pushf_cli();
-    if (!busy) {
+    if (!busy && cardok) {
         airo_status(&a, &stat.st);
-        if (airo_actualconfig(&a, &airo_cfg) == 0) { stat.channel = airo_cfg.channelSet; stat.txpower = airo_cfg.txPower; fmemcpy(stat.rates, airo_cfg.rates, 8); }
+        if (airo_actualconfig(&a, &airo_cfg) == 0) { stat.channel = stat.st.channel <= 14 ? stat.st.channel : 0; stat.txpower = airo_cfg.txPower; fmemcpy(stat.rates, airo_cfg.rates, 8); }
         airo_signal(&a, &stat.st, &stat.sigpct, &stat.sigdbm);
         stat.noisedbm = stat.st.len >= 124 ? stat.st.noisedBm : 0;
     }
@@ -824,6 +882,7 @@ static void parse_ini(ModCfg __far *m)
         else if (kwmatch(k->keyword, "SOCKET")) p.sock = (u8)(v + 0x80);   /* marks "given" */
         else if (kwmatch(k->keyword, "CHANNEL")) a.channel = (u8)v;
         else if (kwmatch(k->keyword, "TXPOWER")) a.txpower = (u16)v;
+        else if (kwmatch(k->keyword, "CARDSERVICES") && q->type == 1) nocs = strieq(q->v.str, "NO");
         else if (kwmatch(k->keyword, "ANTENNA") && q->type == 1)
             a.antenna = strieq(q->v.str, "RIGHT") ? 1 : strieq(q->v.str, "LEFT") ? 2 : 0;
         else if (kwmatch(k->keyword, "RATES")) {
@@ -912,7 +971,7 @@ static int try_irq(u16 n)
     if (line_busy(n)) { VL("IRQ %d: line already active (another device), skipped", n); return -1; }
     if (dh_setirq(FP_OFF(irq_entry), n)) { VL("IRQ %d: in use by another driver", n); return -1; }
     irq = n;
-    pcic_irq(&p, (u8)n);
+    if (!csmode) pcic_irq(&p, (u8)n);
     irqhits = 0;
     irqtest = 1;
     outw(a.io + A_EVINTEN, EV_CMD);
@@ -922,7 +981,7 @@ static int try_irq(u16 n)
     irqtest = 0;
     if (!irqhits) {
         VL("IRQ %d: the card's interrupt never arrived, skipped", n);
-        pcic_irq(&p, 0);
+        if (!csmode) pcic_irq(&p, 0);
         dh_unsetirq(n);
         irq = 0;
         return -1;
@@ -1022,6 +1081,214 @@ static int hw_init(void)
     return 0;
 }
 
+/* ---------------------------------------------------------------- Card Services client
+ * The layouts are the PC Card standard's (DOS/OS/2 register binding), as 3Com's ELPC3.OS2 uses them.
+ * Registration happens from Bind (ring 0, task time: Block and SetIRQ are allowed there); INIT runs
+ * at ring 3 and can't call another driver's IDC entry. Insertions during registration are only noted
+ * and set up after it completes; later ones are set up from the callback. */
+extern void __far *cs_entry;
+extern u16 cs_dx, cs_cf;
+extern u16 __cdecl cs_call(u16 fn, u16 handle, void __far *arg, u16 len);
+static u16 cs_tab[6];                   /* AttachDD: real off/cs/ds, protect off/cs/ds */
+static u16 cs_handle, cs_sock, cs_pend = 0xFFFF;
+
+#pragma pack(push, 1)
+typedef struct { u16 sock, attr; u8 desired, offs; u16 flags; u32 linkoff, cisoff; u16 max, len; u8 data[64]; } CsTuple;
+typedef struct { u16 sock, base1; u8 n1, a1; u16 base2; u8 n2, a2; u8 lines; } CsIo;
+typedef struct { u16 sock, attr; u8 assigned, info1; u16 info2; } CsIrq;
+typedef struct { u16 sock, attr; u8 vcc, vpp1, vpp2, inttype; u32 base; u8 status, pin, copy, index, present; } CsCfg;
+typedef struct { u16 attr, mask; u16 cdata[4]; u16 ver; } CsReg;
+#pragma pack(pop)
+static CsTuple cs_t, cs_t2;
+static CsIo cs_io;
+static CsIrq cs_irqr;
+static CsCfg cs_cfg;
+static u8 cs_io_ok, cs_irq_ok, cs_cfg_ok;
+
+#define CS_ID ((u32)(void __far *)&csregdone)
+
+/* tuple 'code' (next = 1: the next one after cs_t2) into cs_t.data */
+static int cs_tuple(u16 sock, u8 code, int next)
+{
+    if (!next) {
+        fmemset(&cs_t2, 0, sizeof(cs_t2));
+        cs_t2.sock = sock;
+        cs_t2.desired = code;
+        cs_call(0xAF07, cs_handle, &cs_t2, 0x12);         /* GetFirstTuple */
+    } else {
+        cs_t2.desired = code;
+        cs_call(0xAF0A, cs_handle, &cs_t2, 0x12);         /* GetNextTuple */
+    }
+    if (cs_cf) return -1;
+    fmemcpy(&cs_t, &cs_t2, 0x12);
+    cs_t.offs = 0;
+    cs_t.max = sizeof(cs_t.data);
+    cs_call(0xAF0D, cs_handle, &cs_t, sizeof(cs_t));      /* GetTupleData */
+    return cs_cf ? -1 : 0;
+}
+
+static void cs_release(void)
+{
+    if (cs_cfg_ok) { cs_call(0xAF1E, cs_handle, &cs_cfg, 4); cs_cfg_ok = 0; }      /* ReleaseConfiguration */
+    if (cs_io_ok) { cs_call(0xAF1B, cs_handle, &cs_io, sizeof(cs_io)); cs_io_ok = 0; }
+    if (cs_irq_ok) { cs_call(0xAF1C, cs_handle, &cs_irqr, sizeof(cs_irqr)); cs_irq_ok = 0; }
+}
+
+static int cs_card_up(u16 sock)
+{
+    u16 manf, card, i, mask = 0, cfidx = 0, got;
+    u32 base = 0;
+    u8 present = 1, sz, rasz;
+
+    if (cs_tuple(sock, 0x20, 0) || cs_t.len < 4) { VL("socket %u: no MANFID tuple", sock); return -1; }
+    manf = cs_t.data[0] | (cs_t.data[1] << 8);
+    card = cs_t.data[2] | (cs_t.data[3] << 8);
+    if (manf != 0x015F) { VL("socket %u: card %04X/%04X is not an Aironet", sock, manf, card); return -1; }
+    if (cs_tuple(sock, 0x1A, 0) || cs_t.len < 3) { dlog("socket %u: no CONFIG tuple", sock); return -1; }
+    sz = cs_t.data[0];
+    rasz = (sz & 3) + 1;
+    for (i = 0; i < rasz; i++) base |= (u32)cs_t.data[2 + i] << (8 * i);
+    if (cs_t.len > 2 + rasz) present = cs_t.data[2 + rasz];
+    if (!present) present = 1;
+    for (i = 0; i < 8; i++) {
+        if (cs_tuple(sock, 0x1B, i != 0)) break;
+        if ((cfidx = cs_t.data[0] & 0x3F) != 0) break;
+    }
+    if (!cfidx) cfidx = 1;
+    dlog("socket %u: card %04X/%04X, COR %lXh, config %u (Card Services)", sock, manf, card, base, cfidx);
+
+    /* I/O: the old window again after a reinsertion, then the IOBASE list, then wherever CS likes */
+    {
+        u16 cand[12], nc = 0, ok = 0;
+        if (a.io) cand[nc++] = a.io;
+        for (i = 0; i < n_io && nc < 11; i++) cand[nc++] = io_list[i];
+        cand[nc++] = 0;
+        for (i = 0; i < nc && !ok; i++) {
+            u16 b = cand[i];
+            if (b && (b < 0x100 || (b & 0x3F))) continue;
+            fmemset(&cs_io, 0, sizeof(cs_io));
+            cs_io.sock = sock; cs_io.base1 = b; cs_io.n1 = 64; cs_io.a1 = 0x08; cs_io.lines = 6;   /* 64 ports, 16-bit */
+            cs_call(0xAF1F, cs_handle, &cs_io, sizeof(cs_io));
+            if (!cs_cf) ok = 1;
+            else VL("Card Services: I/O %Xh refused (%x)", b, cs_dx);
+        }
+        if (!ok) { dlog("Card Services gave no I/O window"); return -1; }
+    }
+    cs_io_ok = 1;
+
+    /* IRQ: the one already hooked, else any in the INTERRUPT list */
+    if (irq) mask = 1 << irq;
+    else for (i = 0; i < n_irq; i++) if (irq_list[i] && irq_list[i] != 2 && irq_list[i] < 16) mask |= 1 << irq_list[i];
+    if (mask) {
+        fmemset(&cs_irqr, 0, sizeof(cs_irqr));
+        cs_irqr.sock = sock; cs_irqr.info1 = 0x30; cs_irqr.info2 = mask;   /* mask given, level mode */
+        cs_call(0xAF20, cs_handle, &cs_irqr, sizeof(cs_irqr));
+        if (!cs_cf) cs_irq_ok = 1;
+        else VL("Card Services: no IRQ from mask %04X (%x), running polled", mask, cs_dx);
+    }
+
+    fmemset(&cs_cfg, 0, sizeof(cs_cfg));
+    cs_cfg.sock = sock; cs_cfg.attr = cs_irq_ok ? 2 : 0;
+    cs_cfg.vcc = cs_cfg.vpp1 = cs_cfg.vpp2 = 50;
+    cs_cfg.inttype = 2; cs_cfg.base = base; cs_cfg.index = (u8)(cfidx | 0x40); cs_cfg.present = present;
+    cs_call(0xAF30, cs_handle, &cs_cfg, sizeof(cs_cfg));
+    if (cs_cf) { dlog("Card Services refused the configuration (%x)", cs_dx); cs_release(); return -1; }
+    cs_cfg_ok = 1;
+
+    a.io = cs_io.base1;
+    if (airo_probe(&a)) { dlog("card does not answer at I/O %Xh", a.io); cs_release(); return -1; }
+    if (airo_init(&a)) { dlog("card initialization failed (status %04X)", a.lasterr); cs_release(); return -1; }
+    fmemcpy(msc.MscPermStnAdr, a.mac, 6);
+    fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
+
+    if (cs_irq_ok) {
+        got = cs_irqr.assigned & 0x0F;
+        if (irq && irq != got) { VL("Card Services moved the IRQ to %u, running polled", got); cs_call(0xAF1C, cs_handle, &cs_irqr, sizeof(cs_irqr)); cs_irq_ok = 0; }
+        else if (!irq) {
+            if (!cs_inbind || try_irq(got)) {         /* SetIRQ only at task time */
+                cs_call(0xAF1C, cs_handle, &cs_irqr, sizeof(cs_irqr)); cs_irq_ok = 0;
+                if (cs_inbind) VL("IRQ %u from Card Services doesn't work, running polled", got);
+            }
+        }
+    }
+    msc.MscInterrupt = irq;
+    cs_sock = sock;
+    cs_have = 1;
+    cardok = 1;
+    airo_irq_enable(&a, irq != 0);
+    dlog("%s: socket %u, I/O %Xh, %s%u, MAC %02X%02X%02X%02X%02X%02X, firmware %x.%x (Card Services)", (char *)DEVNAME,
+         sock, a.io, irq ? (char *)"IRQ " : (char *)"polled", irq, a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4],
+         a.mac[5], a.softver, a.softsub);
+    return 0;
+}
+
+static void cs_card_down(void)
+{
+    u16 f = pushf_cli();
+    cardok = 0;
+    cs_have = 0;
+    popf(f);
+    cs_release();
+    dlog("card removed from socket %u", cs_sock);
+}
+
+void __cdecl cscb_c(u16 ev, u16 sock, u16 info)
+{
+    u16 want = (p.sock & 0x80) ? (p.sock & 3) : 0xFFFF;
+    (void)info;
+    switch (ev) {
+    case 0x40:                          /* CARD_INSERTION */
+        if (cs_have || (want != 0xFFFF && sock != want)) break;
+        if (!csregdone) { if (cs_pend == 0xFFFF) cs_pend = sock; break; }
+        cs_card_up(sock);
+        break;
+    case 0x05:                          /* CARD_REMOVAL */
+        if (cs_have && sock == cs_sock) cs_card_down();
+        else if (sock == cs_pend) cs_pend = 0xFFFF;
+        break;
+    case 0x0C:                          /* PM_SUSPEND: hands off until resume */
+        if (cs_have) cardok = 0;
+        break;
+    case 0x0B:                          /* PM_RESUME */
+    case 0x11:                          /* CARD_RESET */
+        if (cs_have && (ev == 0x0B || sock == cs_sock)) {
+            if (airo_init(&a) == 0) { cardok = 1; airo_irq_enable(&a, irq != 0); dlog("card set up again (%s)", ev == 0x0B ? (char *)"resume" : (char *)"reset"); }
+            else dlog("card did not come back after %s (status %04X)", ev == 0x0B ? (char *)"resume" : (char *)"reset", a.lasterr);
+        }
+        break;
+    case 0x82:                          /* REGISTRATION_COMPLETE */
+        csregdone = 1;
+        dh_run(CS_ID);
+        break;
+    }
+}
+
+static void cs_register(void)
+{
+    static CsReg r;
+    csreg = 1;
+    cs_inbind = 1;
+    r.attr = 0x000C;                    /* I/O client, insertion events for sharable cards */
+    r.mask = 0x0180;                    /* card detect and power management changes */
+    r.cdata[1] = getds();
+    r.ver = 0x0201;
+    cs_call(0xAF10, 0, &r, sizeof(r));
+    if (cs_cf) { dlog("Card Services refused registration (%x)", cs_dx); cs_inbind = 0; return; }
+    cs_handle = cs_dx;
+    for (;;) {                          /* insertion events for cards already in, then REGISTRATION_COMPLETE */
+        CLI();
+        if (csregdone) break;
+        if (dh_block(CS_ID, 10000)) break;
+    }
+    STI();
+    if (!csregdone) dlog("Card Services: no registration complete after 10 s");
+    csregdone = 1;
+    if (cs_pend != 0xFFFF && !cs_have) cs_card_up(cs_pend);
+    cs_pend = 0xFFFF;
+    if (!cs_have) dlog("no Aironet card yet: it is set up as soon as it is inserted");
+    cs_inbind = 0;
+}
+
 static void wait_link(void)
 {
     static StatusRid st;
@@ -1036,15 +1303,18 @@ static void wait_link(void)
         return;
     }
     if (airo_status(&a, &st) == 0) {
-        char ss[33], ap[17];
+        char ss[33], ap[17], chs[16];
         u16 l = st.SSIDlen > 32 ? 32 : st.SSIDlen, ch = st.channel, pct, dbm;
         fmemcpy(ss, st.SSID, l); ss[l] = 0;
         fmemcpy(ap, st.apName, 16); ap[16] = 0;
-        if (airo_actualconfig(&a, &airo_cfg) == 0 && airo_cfg.channelSet) ch = airo_cfg.channelSet;   /* status says 0 in infrastructure */
         airo_signal(&a, &st, &pct, &dbm);
-        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%% (-%u dBm), %u%s Mb/s",
+        /* the status channel is 0 on some firmware in infrastructure mode; the config's channelSet is only
+           the ad-hoc channel (it said 1 against an AP on 11), so show the channel only when it's known */
+        if (ch >= 1 && ch <= 14) { chs[0] = ','; chs[1] = ' '; fmemcpy(chs + 2, "channel ", 8); chs[10] = (char)(ch >= 10 ? '1' : '0' + ch); chs[11] = (char)(ch >= 10 ? '0' + ch - 10 : 0); chs[12] = 0; }
+        else chs[0] = 0;
+        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X%s, signal %u%% (-%u dBm), %u%s Mb/s",
              t / 10, t % 10, ss, ap, st.bssid[0][0], st.bssid[0][1], st.bssid[0][2], st.bssid[0][3], st.bssid[0][4],
-             st.bssid[0][5], ch, pct, dbm, st.currentXmitRate / 2, (st.currentXmitRate & 1) ? (char *)".5" : (char *)"");
+             st.bssid[0][5], chs, pct, dbm, st.currentXmitRate / 2, (st.currentXmitRate & 1) ? (char *)".5" : (char *)"");
     }
 }
 
@@ -1057,8 +1327,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.13 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.13 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.14 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.14 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
@@ -1078,30 +1348,41 @@ static u16 init(u8 __far *rp)
         for (i = 0; i < n_irq; i++) dlog("  IRQ candidate %d%s", irq_list[i], irq_list[i] ? (char *)"" : (char *)" (polled)");
     }
 
-    if (hw_init()) { DosClose(h); return 0x810C; }
-    fmemcpy(msc.MscPermStnAdr, a.mac, 6);
-    fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
-
     irq = 0;
-    for (i = 0; i < n_irq; i++) {
-        if (irq_list[i] == 0) { VL("using polled mode"); break; }
-        if (try_irq(irq_list[i]) == 0) break;
+    if (!nocs && dh_attachdd("PCMCIA$ ", cs_tab) == 0 && cs_tab[4]) {
+        csmode = 1;
+        cs_entry = MK_FP(cs_tab[4], cs_tab[3]);
+        p.verbose = verbose;
+        a.verbose = verbose;
+        dlog("Card Services (PCMCIA.SYS) found: the card is set up through it when the protocol binds");
+    } else {
+        if (!nocs) VL("no Card Services (PCMCIA.SYS): setting the socket up directly");
+        if (hw_init()) { DosClose(h); return 0x810C; }
+        cardok = 1;
+        fmemcpy(msc.MscPermStnAdr, a.mac, 6);
+        fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
+        for (i = 0; i < n_irq; i++) {
+            if (irq_list[i] == 0) { VL("using polled mode"); break; }
+            if (try_irq(irq_list[i]) == 0) break;
+        }
+        if (i == n_irq && !irq) dlog("no IRQ in the list works, running polled");
     }
-    if (i == n_irq && !irq) dlog("no IRQ in the list works, running polled");
     msc.MscInterrupt = irq;
     if (dh_settimer(FP_OFF(timer_entry))) dlog("warning: no timer");
 
     if (pm_call(h, 2, &cc, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN refused registration (%x)", rq.status); return 0x810C; }
     DosClose(h);
 
-    dlog("%s: socket %d, I/O %Xh, %s%d, MAC %02X%02X%02X%02X%02X%02X, firmware %x.%x", (char *)DEVNAME, p.sock, a.io,
-         irq ? (char *)"IRQ " : (char *)"polled", irq, a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4],
-         a.mac[5], a.softver, a.softsub);
+    if (!csmode) {
+        dlog("%s: socket %d, I/O %Xh, %s%d, MAC %02X%02X%02X%02X%02X%02X, firmware %x.%x", (char *)DEVNAME, p.sock, a.io,
+             irq ? (char *)"IRQ " : (char *)"polled", irq, a.mac[0], a.mac[1], a.mac[2], a.mac[3], a.mac[4],
+             a.mac[5], a.softver, a.softsub);
+    }
     if (a.ssid[0]) dlog("SSID \"%s\"%s", a.ssid, a.weplen[a.wepidx] ? (char *)", WEP on" : (char *)"");
-    if (linkwait) wait_link();
+    if (linkwait && cardok) wait_link();
     if (verbose >= 2) { say("  (pausing 10 s)\r\n"); delay_ms(10000); }
     initmode = 0;
-    airo_irq_enable(&a, irq != 0);      /* card interrupts only once startup is completely done */
+    if (cardok) airo_irq_enable(&a, irq != 0);      /* card interrupts only once startup is completely done */
     return 0x0100;
 }
 

@@ -2,6 +2,22 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.14 (not yet hardware-tested)
+- **Card Services client.** With IBM's `PCMCIA.SYS` loaded, AIROWL registers with Card Services when the protocols bind
+  and gets its I/O window, IRQ and configuration from it instead of programming the socket controller. Card removal,
+  reinsertion (same I/O and IRQ), insertion after boot (polled) and suspend/resume are handled. Without Card Services,
+  or with `CARDSERVICES = "NO"`, it works as before.
+- The channel is shown only when the card reports one. The configuration's channel field is only the ad-hoc channel
+  (it said 1 against an AP on 11).
+- AIROSTAT says whether the socket is handled by Card Services and whether a card is present.
+
+## 0.13
+- Logs the card's stored antenna setting and uses both antennas (diversity). `ANTENNA` keyword.
+
+## 0.12
+- Allows every rate the card supports (whatever set was stored on the card is replaced). `RATES` keyword. 5.5 Mb/s
+  shown correctly. AIROSTAT lists the allowed rates.
+
 ## 0.11 (2026-12-23): tag `v0.11`
 - Built as 286 code, so the driver never touches FS or GS. The entry points also save FS, GS and the full 32-bit
   registers. 0.10 trapped the kernel (TRAP 000E, CR2 = a selector value) on a 755C once IBM's LAN requester

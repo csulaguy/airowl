@@ -127,3 +127,11 @@ real hardware went back into it as a test:
 
 BSD 3-clause, see [LICENSE](LICENSE). The card's register map and command sequences come from the BSD-licensed half of the Linux
 `airo` driver (Benjamin Reed and contributors). The owl is ours.
+
+## OWLCS: our own PC Card Services
+
+`OWLCS.SYS` replaces IBM's `PCMCIA.SYS` + `IBM2SS01.SYS` on 82365-type sockets (ThinkPad 7xx): `BASEDEV=OWLCS.SYS`
+in place of both. Same `PCMCIA$` device and calling convention, so AIROWL and IBM's clients work unchanged.
+Cards stay powered while inserted, insertions and removals are polled (no status-change IRQ), and a card that loses
+power in a suspend gets its configuration back. `CSSTAT /LOG` shows what it is doing. Details in `cs/README.TXT`.
+Emulator-tested only so far.

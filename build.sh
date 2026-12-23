@@ -31,10 +31,27 @@ struct.pack_into('<H', d, ne + 0x0c, 0x8009)
 open(f, 'wb').write(d)
 PY
 done
+# OWLCS.SYS: our Card Services + Socket Services (replaces IBM's PCMCIA.SYS + IBM2SS01.SYS)
+mkdir -p out/cs
+wcc $CF -fo=out/cs/owlcs.obj cs/owlcs.c
+wasm -q -fo=out/cs/csentry.obj cs/csentry.asm
+wlink op q name out/OWLCS.SYS format os2 dll initglobal op map=out/OWLCS.map \
+  order clname DATA clname BSS clname CODE \
+  file out/cs/csentry.obj,out/cs/owlcs.obj,out/util.obj \
+  library $WATCOM/lib286/os2/clibc.lib
+python3 -I - out/OWLCS.SYS <<'PY'
+import struct, sys
+f = sys.argv[1]; d = bytearray(open(f, 'rb').read())
+ne = struct.unpack_from('<I', d, 0x3c)[0]
+struct.pack_into('<H', d, ne + 0x0c, 0x8009)
+open(f, 'wb').write(d)
+PY
+INCLUDE=$WATCOM/h/os21x:$WATCOM/h wcl -q -bt=os2 -l=os2 -ms -3 -os -fo=out/ -fe=out/CSSTAT.EXE util/csstat.c
 # AIROSTAT.EXE (16-bit OS/2 console program)
 INCLUDE=$WATCOM/h/os21x:$WATCOM/h wcl -q -bt=os2 -l=os2 -ms -3 -os -fo=out/ -fe=out/AIROSTAT.EXE util/airostat.c
 cp os2/AIROWL.NIF os2/PROTOCOL.SNP out/
-ls -l out/*.OS2 out/*.EXE
+ls -l out/*.OS2 out/*.EXE out/*.SYS
 # lowercase copies for handing out (OS/2 doesn't care about case)
-mkdir -p out/dist && for f in AIROWL.OS2 AIROWLV.OS2 AIROSTAT.EXE AIROTEST.EXE AIROWL.NIF PROTOCOL.SNP; do cp out/$f out/dist/$(echo $f | tr A-Z a-z); done
+mkdir -p out/dist && for f in AIROWL.OS2 AIROWLV.OS2 AIROSTAT.EXE AIROTEST.EXE AIROWL.NIF PROTOCOL.SNP OWLCS.SYS CSSTAT.EXE; do cp out/$f out/dist/$(echo $f | tr A-Z a-z); done
 cp README.TXT out/dist/readme.txt
+cp cs/README.TXT out/dist/owlcs.txt

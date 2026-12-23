@@ -2,6 +2,12 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## OWLCS 0.1 (new)
+- `OWLCS.SYS`: our own Card Services and Socket Services for 82365-type sockets (ThinkPad 7xx), replacing IBM's
+  `PCMCIA.SYS` + `IBM2SS01.SYS`. Same device name and calling convention, so AIROWL and IBM's clients work
+  unchanged. `CSSTAT.EXE` shows sockets, resources, clients and the log. See `cs/README.TXT`.
+- `emu/csemu.py`: OWLCS on a fake two-socket 755C, alone and with AIROWL talking to it.
+
 ## 0.19
 - Calls into Card Services save and restore FS, GS and all 32-bit registers. IBM's PCMCIA.SYS uses 32-bit
   registers; 0.18 handed whatever it left in them back to the caller of Bind, and the kernel trapped at boot

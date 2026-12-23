@@ -23,7 +23,7 @@ typedef struct {
     USHORT ver; UCHAR mac[6];
     USHORT io, irq, sock, linkstat, softver, softsub;
     UCHAR bound, opened, indoff, rsv;
-    ULONG rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls;
+    ULONG rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls, txexc, rxfilt, txstat;
     StatusRid st;
     USHORT channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     USHORT loghead;
@@ -74,8 +74,10 @@ int main(int argc, char **argv)
     printf(" mW\n");
     printf("protocol %s, adapter %s%s\n", s.bound ? "bound" : "not bound", s.opened ? "open" : "closed",
            s.indoff ? ", indications off" : "");
-    printf("rx %lu frames %lu bytes, %lu dropped\ntx %lu frames %lu bytes, %lu failed\n",
-           s.rx, s.rxbytes, s.rxdrop, s.tx, s.txbytes, s.txfail);
+    printf("rx %lu frames %lu bytes, %lu bad, %lu not for us/filtered\n", s.rx, s.rxbytes, s.rxdrop, s.rxfilt);
+    printf("tx %lu frames %lu bytes, %lu refused by driver, %lu failed on air", s.tx, s.txbytes, s.txfail, s.txexc);
+    if (s.txexc) printf(" (last status %04lX)", s.txstat);
+    printf("\n");
     printf("interrupts %lu, lost interrupts recovered %lu, polls %lu\n", s.ints, s.lostirq, s.polls);
     if (showlog) {
         printf("--- log\n");

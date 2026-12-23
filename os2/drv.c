@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 4
+#define DRV_MINOR 5
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -195,8 +195,27 @@ static ProtLwrDisp __far *lwr;
 static u16 protds;
 
 static struct {
-    u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls;
+    u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls, txexc, rxfilt, txstat;
 } cnt;
+static u8 ntrace_rx, ntrace_tx;
+
+/* the first few frames each way go into the log: who, what type, how long */
+static void trace(const char *dir, const u8 *f, u16 len)
+{
+    dlog("%s %02X%02X%02X%02X%02X%02X <- %02X%02X%02X%02X%02X%02X type %02X%02X len %u", dir,
+         f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10], f[11], f[12], f[13], len);
+}
+
+static void txdone(u16 ev)
+{
+    u16 st = airo_txdone(&a, ev);
+    if (!st) return;
+    cnt.txexc++;
+    cnt.txstat = st;
+    if (cnt.txexc <= 6) dlog("card: transmit failed, status %04X%s%s%s%s", st, st & 2 ? (char *)" retries" : (char *)"",
+                            st & 4 ? (char *)" lifetime" : (char *)"", st & 0x10 ? (char *)" AID" : (char *)"",
+                            st & 0x20 ? (char *)" not-associated" : (char *)"");
+}
 
 /* ---------------------------------------------------------------- log */
 static char logbuf[2048];
@@ -369,7 +388,8 @@ static void rx_one(void)
     airo_rx_done(&a);
     cnt.rx++;
     cnt.rxbytes += len;
-    if (!bound || !opened || !wanted(rxbuf)) return;
+    if (ntrace_rx < 12) { ntrace_rx++; trace("rx", rxbuf, len); }
+    if (!bound || !opened || !wanted(rxbuf)) { cnt.rxfilt++; return; }
     mss.MssFR++;
     mss.MssFRByt += len;
     if (rxbuf[0] & 1) {
@@ -391,7 +411,7 @@ static void service(void)
     for (n = 0; n < 32; n++) {
         f = pushf_cli();
         ev = airo_events(&a);
-        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) airo_txdone(&a, ev);
+        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) txdone(ev);
         if (!(ev & EV_RX) || indoff) { popf(f); break; }
         rx_one();
         popf(f);
@@ -553,7 +573,7 @@ static u16 NDIS_PASCAL __loadds TxChain(u16 protid, u16 handle, void __far *txd,
     }
     for (spin = 0; (idx = airo_tx_begin(&a, total)) == -1 && spin < 20000; spin++) {
         u16 ev = inw(a.io + A_EVSTAT);
-        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) airo_txdone(&a, ev);
+        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) txdone(ev);
     }
     if (idx < 0 || (airo_tx_put(&a, txbuf, total), airo_tx_end(&a, idx))) {
         popf(f);
@@ -562,6 +582,7 @@ static u16 NDIS_PASCAL __loadds TxChain(u16 protid, u16 handle, void __far *txd,
         return NDIS_OUT_OF_RESOURCE;
     }
     popf(f);
+    if (ntrace_tx < 12) { ntrace_tx++; trace("tx", txbuf, total); }
     cnt.tx++;
     cnt.txbytes += total;
     mss.MssFS++;
@@ -619,7 +640,7 @@ typedef struct {
     u8  mac[6];
     u16 io, irq, sock, linkstat, softver, softsub;
     u8  bound, opened, indoff, rsv;
-    u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls;
+    u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls, txexc, rxfilt, txstat;
     StatusRid st;
     u16 channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     u16 loghead;
@@ -990,8 +1011,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.4 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.4 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.5 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.5 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

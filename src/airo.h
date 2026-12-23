@@ -183,7 +183,7 @@ int  airo_tx_begin(AIRO *a, u16 total);  /* returns fid index or -1; total = who
 void airo_tx_put(AIRO *a, const void __far *p, u16 n);   /* append (call with even n except last) */
 int  airo_tx_end(AIRO *a, int idx);
 u16  airo_events(AIRO *a);              /* EVSTAT & STATUS_INTS */
-void airo_txdone(AIRO *a, u16 ev);
+u16  airo_txdone(AIRO *a, u16 ev);       /* returns the card's status word for a failed frame, else 0 */
 u16  airo_rx_len(AIRO *a);               /* start reading the pending RX frame: whole frame length, 0 = bad */
 void airo_rx_read(AIRO *a, void __far *buf, u16 n);
 void airo_rx_done(AIRO *a);

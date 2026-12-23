@@ -310,15 +310,21 @@ u16 airo_events(AIRO *a)
     return ev & STATUS_INTS;
 }
 
-void airo_txdone(AIRO *a, u16 ev)
+u16 airo_txdone(AIRO *a, u16 ev)
 {
     int i;
+    u16 st = 0;
     if (ev & (EV_TX | EV_TXEXC)) {
         u16 fid = IN(a, A_TXCOMPLFID);
+        if ((ev & EV_TXEXC) && bap_setup(a, fid, 4, BAP0) == 0) {
+            bap_read(a, &st, 2, BAP0);
+            if (!st) st = 0x8000;
+        }
         for (i = 0; i < NTXFID; i++)
             if (a->fid[i] == fid) a->fidbusy[i] = 0;
     }
     OUT(a, A_EVACK, ev & (EV_TX | EV_TXEXC | EV_TXCPY));
+    return st;
 }
 
 static int cur_tx = -1;

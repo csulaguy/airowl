@@ -152,7 +152,7 @@ int main(int argc, char **argv)
             }
             airo_rx_done(&a);
         }
-        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) airo_txdone(&a, ev);
+        if (ev & (EV_TX | EV_TXEXC | EV_TXCPY)) (void)airo_txdone(&a, ev);
         if (kbhit() && getch() == 27) break;
     }
     printf("received %lu frames (%lu broadcast), %lu bytes\n", rx, bc, rxb);

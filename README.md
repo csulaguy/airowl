@@ -25,7 +25,7 @@ it mostly doesn't work. AIROWL replaces it.
 
 ## Status
 
-**Works on real hardware:** ThinkPad 755CX (OS/2 with MPTS) since 0.9, and ThinkPad 755C on OS/2 Warp 3 Connect with 0.10. 0.11 also runs alongside IBM's LAN requester (NETWKSTA.200), which trapped the kernel with 0.10.
+**Works on real hardware:** ThinkPad 755CX (OS/2 with MPTS) since 0.9, and ThinkPad 755C on OS/2 Warp 3 Connect with 0.10. 0.11 also runs alongside IBM's LAN requester (NETWKSTA.200), which trapped the kernel with 0.10. 0.24 boots with the card in the socket every time and runs under Card Services, both with OWLCS (our own Card Services, included) and alongside IBM's PC Card Director.
 The card was an AIR-PCM352 (firmware 5.41) on a Cisco access point, IRQ 15 at I/O 280h on the 755CX, with DHCP/static IP,
 ping and internet working.
 
@@ -41,10 +41,10 @@ From [releases/](releases/) (hardware-tested builds only):
 
 | file | what |
 |---|---|
-| [`airowl-0.11.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.11.img) (**latest**) | 1.44 MB diskette image with everything below |
-| [`airowl-0.11.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.11.zip) | the same files in a zip |
-| [`0.11/`](releases/0.11/) | the plain files |
-| [`airowl-0.10.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.img), [`0.10/`](releases/0.10/), [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img), [`0.9/`](releases/0.9/) | older releases |
+| [`airowl-0.24.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.24.img) (**latest**) | 1.44 MB diskette image with everything below (AIROWL 0.24 + OWLCS 0.4) |
+| [`airowl-0.24.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.24.zip) | the same files in a zip |
+| [`0.24/`](releases/0.24/) | the plain files |
+| [`airowl-0.11.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.11.img), [`0.11/`](releases/0.11/), [`airowl-0.10.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.img), [`0.10/`](releases/0.10/), [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img), [`0.9/`](releases/0.9/) | older releases |
 
 Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image with `dd` or
 [RawWrite for Windows](https://www.chrysocome.net/rawwrite).

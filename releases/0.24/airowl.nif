@@ -1,0 +1,181 @@
+[AIROWL]
+Type = NDIS
+Title = Cisco Aironet 340/350 PC Card (AIROWL, no Card Services)
+Version = 0.1
+DriverName = AIROWL$
+Xports = NETBEUI, LANDD
+
+[FILE]
+Name = AIROWL.OS2
+Path = IBMCOM\MACS
+
+[IOBASE]
+display = "I/O base: one value, a list tried in order, or AUTO"
+type = string
+strlength = 40
+default = "0x140"
+optional = yes
+editable = yes
+help = "64-byte I/O window for the card, e.g. 0x140 or 0x140,0x240,0x280 or AUTO. Windows where something already answers are skipped. On a 755CX avoid 0x180 (fast IR at 0x1A0) and 0x300 (Mwave MIDI at 0x330)."
+
+[INTERRUPT]
+display = "Interrupt: one value, a list tried in order, or AUTO (0 = polled)"
+type = string
+strlength = 40
+default = "0"
+optional = yes
+editable = yes
+help = "IRQ for the card, e.g. 3 or 3,15,11,0 or AUTO. Each IRQ is skipped if another driver owns it or another device is using it, and is used only if the card's interrupt actually arrives on it. 0 = polled on the system timer. If none works the driver runs polled."
+
+[SOCKET]
+display = "PC Card socket (0-3, blank = first card found)"
+type = decimal
+range = 0-3
+optional = yes
+editable = yes
+
+[MEMWINDOW]
+display = "Free 4 KB memory window (paragraph), list or AUTO"
+type = string
+strlength = 40
+default = "0xD000"
+optional = yes
+editable = yes
+help = "Used only while setting the card up, to read its CIS and write its configuration register. Windows that are not empty are skipped."
+
+[SSID]
+display = "Network name (SSID)"
+type = string
+strlength = 32
+optional = yes
+editable = yes
+help = "Leave blank to keep the SSID stored on the card."
+
+[WEPKEY1]
+display = "WEP key 1 (10 or 26 hex digits)"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY2]
+display = "WEP key 2"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY3]
+display = "WEP key 3"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY4]
+display = "WEP key 4"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[TXKEY]
+display = "WEP key used to transmit (1-4)"
+type = decimal
+default = "1"
+range = 1-4
+optional = yes
+editable = yes
+
+[AUTH]
+display = "Authentication"
+type = string
+strlength = 6
+default = "OPEN"
+set = "OPEN","SHARED"
+optional = yes
+editable = yes
+
+[ADHOC]
+display = "Ad-hoc network"
+type = string
+strlength = 3
+default = "NO"
+set = "NO","YES"
+optional = yes
+editable = yes
+
+[CHANNEL]
+display = "Channel (ad-hoc)"
+type = decimal
+range = 1-14
+optional = yes
+editable = yes
+
+[WEPSAVE]
+display = "Also store WEP keys in the card's flash"
+type = string
+strlength = 3
+default = "NO"
+set = "NO","YES"
+optional = yes
+editable = yes
+
+[VERBOSE]
+display = "Boot messages"
+type = string
+strlength = 5
+default = "NO"
+set = "NO","YES","PAUSE"
+optional = yes
+editable = yes
+help = "YES prints every step while the driver loads (sockets, CIS, I/O and IRQ tests, card settings); PAUSE also waits 10 seconds so you can read it. AIROWLV.OS2 is the same driver with this on."
+
+[LINKWAIT]
+display = "Seconds to wait for association at boot (0 = don't wait)"
+type = decimal
+range = 0-30
+optional = yes
+editable = yes
+
+[TXPOWER]
+display = "Transmit power in mW (blank = card's setting)"
+type = decimal
+set = "1","5","20","30","50","100"
+optional = yes
+editable = yes
+help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."
+
+[NETADDRESS]
+display = "Network address"
+type = hexstring
+strlength = 12
+optional = yes
+editable = yes
+help = "12 hex digits, e.g. 000FF84C2B41. The card uses this address instead of its own. Set it to the card's own address when the card may be inserted after the protocols bind (Card Services): the protocols learn the address at bind time."
+
+[CARDSERVICES]
+display = "Use Card Services (PCMCIA.SYS) when loaded"
+type = string
+strlength = 3
+set = "YES","NO"
+optional = yes
+editable = yes
+help = "YES (default): with PCMCIA.SYS loaded the card is set up through Card Services. NO: the driver sets the socket up itself."
+
+[ANTENNA]
+display = "Antennas"
+type = string
+strlength = 5
+set = "BOTH","RIGHT","LEFT"
+optional = yes
+editable = yes
+help = "BOTH (default) lets the card pick the better antenna for each packet."
+
+[RATES]
+display = "Data rates in Mb/s (blank = all the card supports)"
+type = string
+strlength = 16
+optional = yes
+editable = yes
+help = "Rates the card may use, e.g. \"1,2,5.5,11\", or one value such as 11 for a fixed rate. Blank: every rate the card supports, which is normally what you want; the card picks the fastest that works."

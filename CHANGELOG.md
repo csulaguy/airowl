@@ -1,8 +1,9 @@
 # Changelog
 
-Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+Only hardware-tested versions (0.9, 0.10, 0.11, 0.24 with OWLCS 0.4) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
 ## 0.24, OWLCS 0.4
+Hardware-tested on the ThinkPad 755C (Warp 3 Connect): boots with the card in, OWLCS Card Services works. In `releases/`.
 - Fixes the boot trap with the card in the socket (TRAP 000E, CR2 = AIROWL's data selector + 7, ESI = the offset of
   the receive buffer; 0.10's trap in direct mode was the same one). The packet filter now starts at 0, as NDIS
   requires, so nothing is indicated to a protocol until it sets a filter. 0.4-0.23 started with directed+broadcast,

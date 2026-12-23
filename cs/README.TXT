@@ -55,7 +55,10 @@ PCMSSDIF.SYS loaded: those talk to their own drivers, not to Card Services.
 
 Not done yet: memory-card functions (OpenMemory, ReadMemory and the other MTD
 calls), so SRAM and flash memory cards don't work; 3.3 V cards (these sockets
-are 5 V only); the beeps PC Card Director can set up (kept, not played).
+are 5 V only); PC Card Director's "slot close" (power a socket off behind a
+password: VendorSpecific 1,4 is kept but doesn't close anything). Its beeps
+and sounds work: Director plays them itself when OWLCS tells it a card went
+in or out.
 
 Status: the card works with OWLCS on a ThinkPad 755C (AIROWL 0.21); PC Card
 Director support is tested in the emulator (emu/csemu.py), not yet on hardware.

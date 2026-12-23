@@ -10,6 +10,8 @@ Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier 
   resource map; 1,4/1,5 options; 2,1 next event; 3,4 socket counts). GetConfigurationInfo through the IOCtl gives the
   owner in DX, as IBM's does (Director sends CARD_REMOVAL to it to stop a card).
 - AIROWL answers CLIENT_INFO, so PC Card Director shows its name for the socket.
+- Director's insertion/removal beeps and sounds are its own (DosBeep / WAV files) and play on the events OWLCS
+  delivers; VendorSpecific 1,4/1,5 is its slot-close password feature, kept but not acted on.
 
 ## 0.22, OWLCS 0.2
 - Under Card Services the interrupt handler is hooked at INIT, as in direct mode, and Card Services is only asked

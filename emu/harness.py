@@ -583,6 +583,7 @@ def scenarios(drv):
                   {'busy_io': (0x140,), 'taken': (15,), 'wired': {11}, 'noisy': (9,)}, show=True,
                   prerx=b'\xff' * 6 + bytes.fromhex('001122334455') + b'\x08\x06' + bytes(46))
     check(e.status == 0x0100 and 'associated after' in e.out and 'CIS 20 manufacturer' in e.out, 'verbose driver reports the search, the CIS and the association')
+    check('channel 6, signal 80% (-60 dBm)' in e.out, 'boot message: real channel and signal')
 
 if __name__ == '__main__':
     sys.exit(main())

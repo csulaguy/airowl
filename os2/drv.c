@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 9
+#define DRV_MINOR 10
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1015,12 +1015,14 @@ static void wait_link(void)
     }
     if (airo_status(&a, &st) == 0) {
         char ss[33], ap[17];
-        u16 l = st.SSIDlen > 32 ? 32 : st.SSIDlen;
+        u16 l = st.SSIDlen > 32 ? 32 : st.SSIDlen, ch = st.channel, pct, dbm;
         fmemcpy(ss, st.SSID, l); ss[l] = 0;
         fmemcpy(ap, st.apName, 16); ap[16] = 0;
-        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%%, %u Mb/s",
+        if (airo_actualconfig(&a, &airo_cfg) == 0 && airo_cfg.channelSet) ch = airo_cfg.channelSet;   /* status says 0 in infrastructure */
+        airo_signal(&a, &st, &pct, &dbm);
+        dlog("associated after %u.%u s: SSID \"%s\", AP \"%s\" %02X:%02X:%02X:%02X:%02X:%02X, channel %u, signal %u%% (-%u dBm), %u Mb/s",
              t / 10, t % 10, ss, ap, st.bssid[0][0], st.bssid[0][1], st.bssid[0][2], st.bssid[0][3], st.bssid[0][4],
-             st.bssid[0][5], st.channel, st.normalizedSignalStrength, st.currentXmitRate / 2);
+             st.bssid[0][5], ch, pct, dbm, st.currentXmitRate / 2);
     }
 }
 
@@ -1033,8 +1035,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.9 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.9 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.10 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.10 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

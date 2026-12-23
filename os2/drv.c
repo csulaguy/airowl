@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 3
+#define DRV_MINOR 4
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -337,7 +337,7 @@ static void tables_init(void)
     fmemset(&mss, 0xFF, sizeof(mss));   /* unsupported counters read FFFFFFFF */
     mss.MssSize = sizeof(MacSpecStat);
     mss.MssStatus = 0x07;               /* hardware operating normally */
-    mss.MssFilter = 0;
+    mss.MssFilter = 3;                  /* directed + broadcast until the protocol says otherwise */
     mss.MssM8Sp = 0;
     mss.MssFR = mss.MssFRByt = mss.MssFRMC = mss.MssFRBC = mss.MssRFHW = 0;
     mss.MssFS = mss.MssFSByt = mss.MssFSMC = mss.MssFSBC = mss.MssSFHW = 0;
@@ -460,8 +460,13 @@ static u16 NDIS_PASCAL __loadds SysReq(u32 p1, u32 p2, u16 p3, u16 op, u16 ds)
         protds = protcc->CcDataSeg;
         *(CommChar __far * __far *)p2 = &cc;
         bound = 1;
-        mss.MssStatus |= 0x08;
-        dlog("bound to %s", (char *)"protocol");
+        opened = 1;                     /* open from the start: not every protocol sends OpenAdapter */
+        mss.MssStatus |= 0x18;
+        {
+            char nm[17];
+            fmemcpy(nm, protcc->CcName, 16); nm[16] = 0;
+            dlog("bound to %s", nm);
+        }
         return NDIS_SUCCESS;
     }
     if (op == 5) {                      /* Unbind */
@@ -479,14 +484,17 @@ static u16 NDIS_PASCAL __loadds GenReq(u16 protid, u16 handle, u16 p1, u32 p2, u
     (void)protid; (void)handle; (void)ds;
     switch (op) {
     case GR_OPEN:
+        dlog("protocol: open adapter");
         opened = 1;
         mss.MssStatus |= 0x10;
         return NDIS_SUCCESS;
     case GR_CLOSE:
+        dlog("protocol: close adapter");
         opened = 0;
         mss.MssStatus &= ~0x10UL;
         return NDIS_SUCCESS;
     case GR_FILTER:
+        dlog("protocol: packet filter %x", p1);
         mss.MssFilter = p1;
         return NDIS_SUCCESS;
     case GR_SETADDR:
@@ -613,6 +621,7 @@ typedef struct {
     u8  bound, opened, indoff, rsv;
     u32 rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls;
     StatusRid st;
+    u16 channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     u16 loghead;
     char log[2048];
 } AiroStat;
@@ -634,8 +643,14 @@ static u16 do_ioctl(u8 __far *rp)
     stat.bound = bound; stat.opened = opened; stat.indoff = indoff;
     fmemcpy(&stat.rx, &cnt, sizeof(cnt));
     f = pushf_cli();
-    if (!busy) airo_status(&a, &stat.st);
+    if (!busy) {
+        airo_status(&a, &stat.st);
+        if (airo_actualconfig(&a, &airo_cfg) == 0) { stat.channel = airo_cfg.channelSet; stat.txpower = airo_cfg.txPower; }
+        airo_signal(&a, &stat.st, &stat.sigpct, &stat.sigdbm);
+        stat.noisedbm = stat.st.len >= 124 ? stat.st.noisedBm : 0;
+    }
     popf(f);
+    fmemcpy(stat.txlevels, airo_cap.txPowerLevels, sizeof(stat.txlevels));
     stat.loghead = loghead;
     fmemcpy(stat.log, logbuf, sizeof(logbuf));
     fmemcpy(data, &stat, sizeof(stat));
@@ -975,8 +990,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.3 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.3 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.4 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.4 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

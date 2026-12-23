@@ -13,6 +13,11 @@ typedef struct {
     USHORT beaconPeriod, dimPeriod, atimDuration, hopPeriod, channelSet, channel, hopsToBackbone,
            apTotalLoad, generatedLoad, accumulatedArl, signalQuality, currentXmitRate,
            apDevExtensions, normalizedSignalStrength, shortPreamble;
+    UCHAR apIP[4];
+    UCHAR noisePercent, noisedBm, noiseAvePercent, noiseAvedBm, noiseMaxPercent, noiseMaxdBm;
+    USHORT load;
+    UCHAR carrier[4];
+    USHORT assocStatus;
 } StatusRid;
 typedef struct {
     USHORT ver; UCHAR mac[6];
@@ -20,6 +25,7 @@ typedef struct {
     UCHAR bound, opened, indoff, rsv;
     ULONG rx, rxbytes, rxdrop, tx, txbytes, txfail, lostirq, ints, polls;
     StatusRid st;
+    USHORT channel, txpower, txlevels[8], sigpct, sigdbm, noisedbm;
     USHORT loghead;
     char log[2048];
 } AiroStat;
@@ -53,11 +59,19 @@ int main(int argc, char **argv)
     printf("link: %s (%04X)\n", link(s.linkstat), s.linkstat);
     if (s.st.len) {
         int n = s.st.SSIDlen > 32 ? 32 : s.st.SSIDlen;
-        printf("SSID \"%.*s\"  AP \"%.16s\"  BSSID %02X:%02X:%02X:%02X:%02X:%02X  channel %u  signal %u%%  rate %u Mb/s\n",
+        printf("SSID \"%.*s\"  AP \"%.16s\"  BSSID %02X:%02X:%02X:%02X:%02X:%02X  channel %u  rate %u Mb/s\n",
                n, s.st.SSID, s.st.apName, s.st.bssid[0][0], s.st.bssid[0][1], s.st.bssid[0][2],
-               s.st.bssid[0][3], s.st.bssid[0][4], s.st.bssid[0][5], s.st.channel,
-               s.st.normalizedSignalStrength, s.st.currentXmitRate / 2);
+               s.st.bssid[0][3], s.st.bssid[0][4], s.st.bssid[0][5], s.channel ? s.channel : s.st.channel,
+               s.st.currentXmitRate / 2);
+        printf("signal %u%%", s.sigpct);
+        if (s.sigdbm) printf(" (-%u dBm)", s.sigdbm);
+        if (s.noisedbm) printf("  noise -%u dBm", s.noisedbm);
+        if (s.sigdbm && s.noisedbm > s.sigdbm) printf("  SNR %u dB", s.noisedbm - s.sigdbm);
+        printf("\n");
     }
+    printf("tx power %u mW, card offers:", s.txpower);
+    for (i = 0; i < 8 && s.txlevels[i]; i++) printf(" %u", s.txlevels[i]);
+    printf(" mW\n");
     printf("protocol %s, adapter %s%s\n", s.bound ? "bound" : "not bound", s.opened ? "open" : "closed",
            s.indoff ? ", indications off" : "");
     printf("rx %lu frames %lu bytes, %lu dropped\ntx %lu frames %lu bytes, %lu failed\n",

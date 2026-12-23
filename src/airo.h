@@ -60,6 +60,7 @@
 #define RID_WEP_PERM     0xFF16
 #define RID_ACTUALCONFIG 0xFF20
 #define RID_STATUS       0xFF50
+#define RID_RSSI         0xFF04
 
 #define TXCTL_TXOK      (1<<1)
 #define TXCTL_TXEX      (1<<2)
@@ -116,6 +117,11 @@ typedef struct {
     u16 beaconPeriod, dimPeriod, atimDuration, hopPeriod, channelSet, channel,
         hopsToBackbone, apTotalLoad, generatedLoad, accumulatedArl, signalQuality,
         currentXmitRate, apDevExtensions, normalizedSignalStrength, shortPreamble;
+    u8  apIP[4];
+    u8  noisePercent, noisedBm, noiseAvePercent, noiseAvedBm, noiseMaxPercent, noiseMaxdBm;
+    u16 load;
+    u8  carrier[4];
+    u16 assocStatus;
 } StatusRid;
 
 typedef struct {
@@ -159,7 +165,10 @@ typedef struct {
     u16 softver, softsub;
     char prodname[17];
     u8  verbose;
+    u8  hasrssi;            /* card has a signal lookup table (airo_rssi) */
 } AIRO;
+
+extern u8 airo_rssi[256][2];      /* [raw signal] = { percent, -dBm } */
 
 extern CapabilityRid airo_cap;
 extern ConfigRid airo_cfg;
@@ -180,5 +189,7 @@ void airo_rx_read(AIRO *a, void __far *buf, u16 n);
 void airo_rx_done(AIRO *a);
 void airo_irq_enable(AIRO *a, int on);
 int  airo_status(AIRO *a, StatusRid __far *st);
+int  airo_actualconfig(AIRO *a, ConfigRid __far *c);
+void airo_signal(AIRO *a, const StatusRid __far *st, u16 *pct, u16 *dbm);   /* dbm: magnitude, 0 = unknown */
 
 #endif

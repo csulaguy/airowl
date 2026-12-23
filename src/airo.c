@@ -118,6 +118,8 @@ static int alloc_tx(AIRO *a, int i)
 
 ConfigRid airo_cfg;         /* big: keep them off the (kernel) stack */
 CapabilityRid airo_cap;
+u8 airo_rssi[256][2];
+static u8 rssibuf[2 + 512];
 static SsidRid ssid;
 static WepKeyRid wk;
 #define cfg airo_cfg
@@ -224,6 +226,27 @@ int airo_init(AIRO *a)
     }
     cfg.opmode = a->adhoc ? MODE_STA_IBSS : MODE_STA_ESS;     /* 802.3 conversion on rx and tx */
     cfg.rmode = 0;                                            /* broadcast + multicast */
+    a->hasrssi = 0;
+    if (airo_readrid(a, RID_RSSI, rssibuf, sizeof(rssibuf)) == 0 && *(u16 *)rssibuf >= sizeof(rssibuf)) {
+        fmemcpy(airo_rssi, rssibuf + 2, 512);
+        a->hasrssi = 1;
+    } else if (cap.softCap & 8) cfg.rmode |= 0x200;           /* firmware reports signal as a percentage */
+    V("signal scale: %s", a->hasrssi ? (char *)"card's lookup table" : (cap.softCap & 8) ? (char *)"normalized" : (char *)"unknown");
+    {
+        char lv[48];
+        int i, n = 0, ok = 0;
+        for (i = 0; i < 8 && cap.txPowerLevels[i]; i++) {
+            u16 x = cap.txPowerLevels[i];
+            if (x == a->txpower) ok = 1;
+            if (x >= 100) lv[n++] = '0' + x / 100;
+            if (x >= 10) lv[n++] = '0' + (x / 10) % 10;
+            lv[n++] = '0' + x % 10;
+            lv[n++] = ' ';
+        }
+        lv[n] = 0;
+        if (a->txpower && !ok) { dlog("TXPOWER %u mW not offered by this card (it offers %smW), left at %u", a->txpower, lv, cfg.txPower); a->txpower = 0; }
+        else dlog("tx power %u mW (card offers %smW)", a->txpower ? a->txpower : cfg.txPower, lv);
+    }
     cfg.powerSaveMode = 0;                                    /* constantly awake */
     if (a->channel) cfg.channel = a->channel;
     if (a->txpower) cfg.txPower = a->txpower;
@@ -352,6 +375,24 @@ void airo_rx_read(AIRO *a, void __far *buf, u16 n)
 void airo_rx_done(AIRO *a)
 {
     OUT(a, A_EVACK, EV_RX);
+}
+
+int airo_actualconfig(AIRO *a, ConfigRid __far *c)
+{
+    fmemset(c, 0, sizeof(ConfigRid));
+    return airo_readrid(a, RID_ACTUALCONFIG, c, sizeof(ConfigRid));
+}
+
+void airo_signal(AIRO *a, const StatusRid __far *st, u16 *pct, u16 *dbm)
+{
+    if (a->hasrssi) {
+        u8 r = (u8)st->sigQuality;
+        *pct = airo_rssi[r][0];
+        *dbm = airo_rssi[r][1];
+    } else {
+        *pct = st->normalizedSignalStrength > 100 ? 100 : st->normalizedSignalStrength;
+        *dbm = 0;
+    }
 }
 
 int airo_status(AIRO *a, StatusRid __far *st)

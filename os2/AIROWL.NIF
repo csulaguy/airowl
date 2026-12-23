@@ -137,3 +137,11 @@ type = decimal
 range = 0-30
 optional = yes
 editable = yes
+
+[TXPOWER]
+display = "Transmit power in mW (blank = card's setting)"
+type = decimal
+set = "1","5","20","30","50","100"
+optional = yes
+editable = yes
+help = "Must be one of the levels the card offers (AIROSTAT lists them; a 350 normally offers 1 5 20 30 50 100). Anything else is ignored and logged."

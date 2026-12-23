@@ -58,9 +58,17 @@ class Card:
         cap = bytearray(0x80); struct.pack_into('<H', cap, 0, 0x80)
         cap[40:56] = b'PC4800 (emu)    '.ljust(16, b'\0')
         struct.pack_into('<HH', cap, 118, 0x4251, 0x0017)
-        st = bytearray(0x70); struct.pack_into('<H', st, 0, 0x70); st[2:8] = MAC
+        struct.pack_into('<6H', cap, 96, 1, 5, 20, 30, 50, 100)
+        struct.pack_into('<H', cap, 124, 8)                         # softCap: normalized signal
+        st = bytearray(0x84); struct.pack_into('<H', st, 0, 0x84); st[2:8] = MAC
+        struct.pack_into('<H', st, 12, 40)                          # raw signal 40
         struct.pack_into('<H', st, 14, 7); st[16:23] = b'EMUNET\0'
-        s.rids = {0xFF20: cfg, 0xFF10: bytearray(cfg), 0xFF00: cap, 0xFF50: st}
+        st[123] = 95                                                # noise -95 dBm
+        struct.pack_into('<H', st, 98, 0)                           # status channel: 0 in infrastructure
+        acfg = bytearray(cfg); struct.pack_into('<H', acfg, 102, 6); struct.pack_into('<H', acfg, 116, 30)
+        rssi = bytearray(514); struct.pack_into('<H', rssi, 0, 514)
+        for i in range(256): rssi[2 + 2 * i] = min(100, i * 2); rssi[3 + 2 * i] = max(10, 100 - i)
+        s.rids = {0xFF20: acfg, 0xFF10: bytearray(cfg), 0xFF00: cap, 0xFF50: st, 0xFF04: rssi}
     def buf(s, k):
         return s.bufs.setdefault(k, bytearray(4096))
     def command(s, c):
@@ -446,6 +454,11 @@ def main():
         r = e.pascal(sysreq, ((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2))
         check(r == 0 and struct.unpack('<I', e.rd(out, 4))[0] == e.registered, 'Bind returns our CC')
         genreq, txchain, txdata, rxrel, indon, indoff = struct.unpack_from('<6I', e.rd(udp + 4, 24))
+        # a protocol that never sends OpenAdapter / SetPacketFilter still gets broadcasts and its own frames
+        e.card.inject(b'\xff' * 6 + bytes.fromhex('001122334455') + b'\x08\x06' + bytes(46))
+        e.call_far(CODE_SEG, e.irq[0] if irqv else e.timer)
+        check(len(e.lookahead) == 1, 'broadcast indicated right after Bind, without Open or a filter')
+        e.lookahead.clear(); e.indcomplete = 0
         check(e.pascal(genreq, (9, 2), (1, 2), (0, 2), (0, 4), (4, 2), (0, 2)) == 0, 'OpenAdapter')
         check(e.pascal(genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2)) == 0, 'SetPacketFilter directed+broadcast')
         # transmit: immediate header + one virtual block + one physical block
@@ -462,7 +475,7 @@ def main():
         rx = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes(range(100))
         e.card.inject(rx)
         if irqv:
-            check(e.eoi >= 1 and getattr(e, 'irqdelivered', 0) >= 1, 'IRQ self-test at load: interrupt arrived and was EOIed (%d delivered, %d EOI)' % (getattr(e, 'irqdelivered', 0), e.eoi))
+            check(e.eoi >= 2 and getattr(e, 'irqdelivered', 0) >= 1, 'IRQ self-test at load: interrupt arrived and was EOIed (%d delivered, %d EOI)' % (getattr(e, 'irqdelivered', 0), e.eoi))
             e.eoi = 0
             e.call_far(CODE_SEG, e.irq[0])
             check(e.eoi == 1, 'EOI issued')
@@ -501,6 +514,10 @@ def main():
         st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
         ver = e.rd(data, 8)
         check(st == 0x0100 and ver[2:8] == MAC, 'status IOCtl returns the MAC')
+        ch, txp = struct.unpack('<HH', e.rd(data + 196, 4)); lv = struct.unpack('<8H', e.rd(data + 200, 16))
+        pct, dbm, nz = struct.unpack('<3H', e.rd(data + 216, 6))
+        check(ch == 6 and txp == 30 and lv[:6] == (1, 5, 20, 30, 50, 100), 'status: channel 6 from actual config, 30 mW, levels %s' % (lv,))
+        check(pct == 80 and dbm == 60 and nz == 95, 'status: signal 80%% -60 dBm from the card table, noise -95 (got %d %d %d)' % (pct, dbm, nz))
     scenarios(drv)
     print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
     return 1 if fails else 0
@@ -533,6 +550,10 @@ def scenarios(drv):
     check(e.status == 0x0100 and e.irq is None, 'no IRQ works at all -> polled')
     e = init_only(drv, [('IOBASE', '0x140, 0x280'), ('INTERRUPT', '15,3,0')], {'busy_io': (0x140,), 'wired': {3}})
     check(e.status == 0x0100 and e.pcic.iowin() == 0x280 and e.irq and e.irq[1] == 3, 'quoted lists "0x140, 0x280" / "15,3,0" -> 280h, IRQ 3')
+    e = init_only(drv, [('TXPOWER', 100)])
+    check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 100, 'TXPOWER 100 written to the card')
+    e = init_only(drv, [('TXPOWER', 200)])
+    check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 30 and 'not offered' in e.out, 'TXPOWER 200 refused, logged, card setting kept')
     print('== verbose build, LINKWAIT')
     v = drv.replace('AIROWL.OS2', 'AIROWLV.OS2')
     e = init_only(v, [('IOBASE', 'AUTO'), ('INTERRUPT', 'AUTO'), ('SSID', 'EMUNET'), ('WEPKEY1', '0102030405')],

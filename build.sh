@@ -34,3 +34,6 @@ done
 INCLUDE=$WATCOM/h/os21x:$WATCOM/h wcl -q -bt=os2 -l=os2 -ms -3 -os -fo=out/ -fe=out/AIROSTAT.EXE util/airostat.c
 cp os2/AIROWL.NIF os2/PROTOCOL.SNP out/
 ls -l out/*.OS2 out/*.EXE
+# lowercase copies for handing out (OS/2 doesn't care about case)
+mkdir -p out/dist && for f in AIROWL.OS2 AIROWLV.OS2 AIROSTAT.EXE AIROTEST.EXE AIROWL.NIF PROTOCOL.SNP; do cp out/$f out/dist/$(echo $f | tr A-Z a-z); done
+cp README.TXT out/dist/readme.txt

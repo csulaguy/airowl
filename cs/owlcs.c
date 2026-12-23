@@ -20,7 +20,7 @@
 #include "../src/plat.h"
 
 #define VER_MAJOR 0
-#define VER_MINOR 3
+#define VER_MINOR 4
 
 #define MAXSOCK 4
 #define MAXCLI  8
@@ -1491,7 +1491,7 @@ static u16 init(u8 __far *rp)
 
     DevHlp = *(void __far * __far *)(rp + 14);
     parse(*(const char __far * __far *)(rp + 18));
-    say("\r\nOWLCS 0.3 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
+    say("\r\nOWLCS 0.4 - PC Card Services for 82365-type sockets (replaces PCMCIA.SYS + IBM2SS01.SYS)\r\n");
 
     id = rd(0, R_IDENT);
     ctlid = id;

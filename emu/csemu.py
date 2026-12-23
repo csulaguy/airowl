@@ -302,7 +302,7 @@ def standalone(airowl, owlcs):
     check(e.call(0x1F, io(0x340), h) == 0x1E and e.call(0x30, cfg, h) == 0x1D, 'while configured: RequestIO IN_USE, RequestConfiguration CONFIGURATION_LOCKED')
     check(e.call(0x1E, struct.pack('<HH', 1, 0), 0x5302) == 0x21, 'a bad client handle: BAD_HANDLE')
     st, raw, lgs = e.status()
-    check(st == 0x0100 and raw[0] == 0 and raw[1] == 3 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.3, 2 sockets')
+    check(st == 0x0100 and raw[0] == 0 and raw[1] == 4 and raw[2] == 2, 'status IOCtl (CSSTAT): version 0.4, 2 sockets')
 
     # suspend: the socket loses power behind our back
     e.attrw.clear(); e.pcic.r[1][2] = 0; e.pcic.r[1][3] = 0; e.pcic.r[1][6] = 0

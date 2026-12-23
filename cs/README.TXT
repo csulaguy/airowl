@@ -1,4 +1,4 @@
-OWLCS 0.3 - PC Card Services for OS/2 on 82365-type sockets
+OWLCS 0.4 - PC Card Services for OS/2 on 82365-type sockets
 ================================================================
 
 OWLCS.SYS takes the place of IBM's PCMCIA.SYS (Card Services) and IBM2SS01.SYS

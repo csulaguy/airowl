@@ -24,12 +24,21 @@ int fmemcmp(const void __far *a, const void __far *b, u16 n)
 /* PIT channel 0 counts down at 1.193182 MHz. In mode 3 (DOS) it steps by 2 per clock, in mode 2 by 1:
    treating every step as half a clock can only make delays longer, never shorter. A wrap counts as
    reaching zero only, which also only lengthens the delay. Works whatever reload value the OS uses. */
+/* latch + two reads must not be split by an interrupt whose handler (the kernel's clock) also reads the PIT:
+   that leaves the counter's byte flip-flop out of step for both sides */
 static u16 pit_read(void)
 {
-    u16 lo, hi;
+    u16 lo, hi, f;
+    _asm {
+        pushf
+        pop ax
+        mov f, ax
+        cli
+    }
     outb(0x43, 0x00);
     lo = inb(0x40);
     hi = inb(0x40);
+    if (f & 0x200) { _asm { sti } }
     return lo | (hi << 8);
 }
 

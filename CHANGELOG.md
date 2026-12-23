@@ -2,6 +2,16 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.24, OWLCS 0.4
+- Fixes the boot trap with the card in the socket (TRAP 000E, CR2 = AIROWL's data selector + 7, ESI = the offset of
+  the receive buffer; 0.10's trap in direct mode was the same one). The packet filter now starts at 0, as NDIS
+  requires, so nothing is indicated to a protocol until it sets a filter. 0.4-0.23 started with directed+broadcast,
+  so frames went to OS/2 TCP/IP as soon as it was bound, before MPTSTART.CMD had configured it, and its
+  ReceiveLookahead trapped converting the buffer address. Inserting the card after boot worked because TCP/IP had
+  set its filter by then. The adapter is still open from Bind (TCP/IP never sends OpenAdapter).
+- The PIT reads used for short delays are done with interrupts off, so they cannot interleave with the kernel's own
+  timer reads. OWLCS 0.4 is the same fix (it shares the delay code), nothing else changed.
+
 ## 0.23, OWLCS 0.3
 - OWLCS: IBM's PC Card Director (EZPLAY2.DLL) works. Card Services through the `PCMCIA$` IOCtl (category 0Dh,
   function 4Fh; 60h), clients registered that way get their events through an event semaphore (posted from a context

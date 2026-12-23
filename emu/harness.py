@@ -567,13 +567,20 @@ def main():
         r = e.pascal(sysreq, ((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2))
         check(r == 0 and struct.unpack('<I', e.rd(out, 4))[0] == e.registered, 'Bind returns our CC')
         genreq, txchain, txdata, rxrel, indon, indoff = struct.unpack_from('<6I', e.rd(udp + 4, 24))
-        # a protocol that never sends OpenAdapter / SetPacketFilter still gets broadcasts and its own frames
-        e.card.inject(b'\xff' * 6 + bytes.fromhex('001122334455') + b'\x08\x06' + bytes(46))
+        # NDIS: the packet filter starts at 0. A protocol that is bound but not set up yet (OS/2 TCP/IP until
+        # MPTSTART runs ifconfig) must not get frames: 0.23 indicated them and TCP/IP trapped at boot
+        bc = b'\xff' * 6 + bytes.fromhex('001122334455') + b'\x08\x06' + bytes(46)
+        e.card.inject(bc)
         e.call_far(CODE_SEG, e.irq[0] if irqv else e.timer)
-        check(len(e.lookahead) == 1, 'broadcast indicated right after Bind, without Open or a filter')
+        check(len(e.lookahead) == 0 and e.indcomplete == 0, 'nothing indicated after Bind until the protocol sets a packet filter')
+        check(not (e.card.ev & 1), 'the unwanted frame is still taken off the card')
+        # TCP/IP never sends OpenAdapter (hardware logs): the adapter is open from Bind, the filter alone enables RX
+        check(e.pascal(genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2)) == 0, 'SetPacketFilter directed+broadcast')
+        e.card.inject(bc)
+        e.call_far(CODE_SEG, e.irq[0] if irqv else e.timer)
+        check(len(e.lookahead) == 1 and e.indcomplete == 1, 'broadcast indicated once the filter is set, without OpenAdapter')
         e.lookahead.clear(); e.indcomplete = 0
         check(e.pascal(genreq, (9, 2), (1, 2), (0, 2), (0, 4), (4, 2), (0, 2)) == 0, 'OpenAdapter')
-        check(e.pascal(genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2)) == 0, 'SetPacketFilter directed+broadcast')
         # transmit: immediate header + one virtual block + one physical block
         frame = bytes.fromhex('ffffffffffff') + MAC + b'\x08\x06' + bytes(range(28)) + b'odd'
         tx = BUF_SEG << 4
@@ -676,7 +683,7 @@ def cs_init(drv, keys, opts):
     e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
     return e
 
-def cs_bind(e):
+def cs_bind(e, filt=True):
     mu = e.mu
     ccb = e.rd(e.far(e.registered), 64)
     e.sysreq = struct.unpack_from('<I', ccb, 0x24)[0]
@@ -693,6 +700,8 @@ def cs_bind(e):
     e.regs_kept = {k: hex(mu.reg_read(k)) for k, v in keep.items() if mu.reg_read(k) != v}
     e.autoirq = False
     e.genreq, e.txchain = struct.unpack_from('<2I', e.rd(udp + 4, 8))
+    if r == 0 and filt:
+        e.pascal(e.genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2))     # SetPacketFilter 3, as TCP/IP does
     return r
 
 def cs_tx(e, n):
@@ -807,6 +816,12 @@ def cs_scenarios(drv):
     check(e.irq is not None and e.irq[1] == 15, 'INTERRUPT = 15,3: Card Services asked for 15 first and it is used')
     e = cs_init(drv, [('INTERRUPT', '15,3,0'), ('SSID', 'EMUNET')], {'cs': True, 'taken': (15,)}); cs_bind(e)
     check(e.irq is not None and e.irq[1] == 3, 'INTERRUPT = 15,3 with 15 taken: 3 used')
+    # card in the socket at boot: Bind brings it up, but until TCP/IP sets its packet filter (MPTSTART, later in
+    # the boot) nothing may reach it. 0.23 indicated frames here and the 755C trapped (fuckthis.jpg)
+    e = cs_init(drv, [('INTERRUPT', '15,3,0'), ('SSID', 'EMUNET')], {'cs': True}); cs_bind(e, filt=False)
+    check(e.card.enabled and not cs_rx(e, 0x21) and not cs_rx(e, 0x22), 'card up at Bind: frames held back until the protocol sets a filter')
+    e.pascal(e.genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2))
+    check(cs_rx(e, 0x23), 'filter set: frames indicated')
     # not an Aironet
     global CIS
     save = CIS; CIS = CIS[:7] + [0x01, 0x01] + CIS[9:]

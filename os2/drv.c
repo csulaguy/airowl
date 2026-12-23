@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 23
+#define DRV_MINOR 24
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -427,7 +427,10 @@ static void tables_init(void)
     fmemset(&mss, 0xFF, sizeof(mss));   /* unsupported counters read FFFFFFFF */
     mss.MssSize = sizeof(MacSpecStat);
     mss.MssStatus = 0x07;               /* hardware operating normally */
-    mss.MssFilter = 3;                  /* directed + broadcast until the protocol says otherwise */
+    mss.MssFilter = 0;                  /* NDIS: nothing is indicated until the protocol sets a packet filter.
+                                           0.4-0.23 started at directed+broadcast, so with the card up at boot
+                                           frames reached TCP/IP before MPTSTART had configured it, and its
+                                           ReceiveLookahead trapped (TRAP 000E, CR2 = our selector + 7) */
     mss.MssM8Sp = 0;
     mss.MssFR = mss.MssFRByt = mss.MssFRMC = mss.MssFRBC = mss.MssRFHW = 0;
     mss.MssFS = mss.MssFSByt = mss.MssFSMC = mss.MssFSBC = mss.MssSFHW = 0;
@@ -1405,8 +1408,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.23 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.23 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.24 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.24 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

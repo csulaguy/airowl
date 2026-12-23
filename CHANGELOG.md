@@ -1,6 +1,11 @@
 # Changelog
 
-Only hardware-tested versions (0.9, 0.10) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
+
+## 0.11 (2026-12-23): tag `v0.11`
+- Built as 286 code, so the driver never touches FS or GS. The entry points also save FS, GS and the full 32-bit
+  registers. 0.10 trapped the kernel (TRAP 000E, CR2 = a selector value) on a 755C once IBM's LAN requester
+  (NETWKSTA.200) loaded; 0.11 boots with it.
 
 ## 0.10 (2026-12-23): tag `v0.10`
 - The boot-time association message shows the real channel (from the actual configuration) and the signal (through the

@@ -24,7 +24,7 @@ it mostly doesn't work. AIROWL replaces it.
 
 ## Status
 
-**Works on real hardware:** ThinkPad 755CX (OS/2 with MPTS) since 0.9, and ThinkPad 755C on OS/2 Warp 3 Connect with 0.10.
+**Works on real hardware:** ThinkPad 755CX (OS/2 with MPTS) since 0.9, and ThinkPad 755C on OS/2 Warp 3 Connect with 0.10. 0.11 also runs alongside IBM's LAN requester (NETWKSTA.200), which trapped the kernel with 0.10.
 The card was an AIR-PCM352 (firmware 5.41) on a Cisco access point, IRQ 15 at I/O 280h on the 755CX, with DHCP/static IP,
 ping and internet working.
 
@@ -39,10 +39,10 @@ From [releases/](releases/) (hardware-tested builds only):
 
 | file | what |
 |---|---|
-| [`airowl-0.10.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.img) (**latest**) | 1.44 MB diskette image with everything below |
-| [`airowl-0.10.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.zip) | the same files in a zip |
-| [`0.10/`](releases/0.10/) | the plain files |
-| [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img), [`.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.zip), [`0.9/`](releases/0.9/) | the previous release |
+| [`airowl-0.11.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.11.img) (**latest**) | 1.44 MB diskette image with everything below |
+| [`airowl-0.11.zip`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.11.zip) | the same files in a zip |
+| [`0.11/`](releases/0.11/) | the plain files |
+| [`airowl-0.10.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.10.img), [`0.10/`](releases/0.10/), [`airowl-0.9.img`](https://github.com/csulaguy/airowl/raw/main/releases/airowl-0.9.img), [`0.9/`](releases/0.9/) | older releases |
 
 Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image with `dd` or
 [RawWrite for Windows](https://www.chrysocome.net/rawwrite).
@@ -94,7 +94,7 @@ Checksums are in [`releases/SHA256SUMS`](releases/SHA256SUMS). Write the image w
 [Open Watcom 2](https://github.com/open-watcom/open-watcom-v2) on Linux: `WATCOM=/opt/watcom sh build.sh`. The output goes
 to `out/`, with lowercase copies in `out/dist/`.
 
-The driver is 16-bit compact model with `-zu -zdp` (SS != DS in kernel context, DS pinned to DGROUP), with no C runtime startup,
+The driver is 16-bit compact model, 286 code (`-2`: no FS/GS), with `-zu -zdp` (SS != DS in kernel context, DS pinned to DGROUP), with no C runtime startup,
 linked as `format os2 dll initglobal`, data segment first, and the NE flags patched to IBM's 8009h.
 
 ## Testing without hardware
@@ -113,6 +113,8 @@ real hardware went back into it as a test:
 - **0.2** trapped at INIT: GDT selectors are ring 0 but INIT runs at ring 3. It now uses PhysToUVirt.
 - **0.4** dropped received frames if the protocol never sent OpenAdapter.
 - **0.6** trapped writing to the screen from the interrupt handler during the boot-time wait.
+- **0.10** trapped the kernel (TRAP 000E) once the IBM requester loaded. Built as 386 code, the driver used FS/GS as
+  scratch registers; it is now 286 code and the entry points save FS, GS and the full 32-bit registers.
 - **0.8** sent garbage: OS/2 TCP/IP passes NDIS buffer pointer types other than 0/1. As in IBM's driver, anything non-zero
   is a virtual pointer.
 

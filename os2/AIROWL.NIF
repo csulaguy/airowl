@@ -1,0 +1,121 @@
+[AIROWL]
+Type = NDIS
+Title = Cisco Aironet 340/350 PC Card (AIROWL, no Card Services)
+Version = 0.1
+DriverName = AIROWL$
+Xports = NETBEUI, LANDD
+
+[FILE]
+Name = AIROWL.OS2
+Path = IBMCOM\MACS
+
+[IOBASE]
+display = "I/O base (64 bytes)"
+type = hexadecimal
+default = "0x140"
+set = "0x140","0x180","0x240","0x280","0x300","0x340"
+optional = yes
+editable = yes
+help = "I/O window for the card. On a 755CX avoid 0x180 (fast IR at 0x1A0) and 0x300 (Mwave MIDI at 0x330)."
+
+[INTERRUPT]
+display = "Interrupt (0 = polled)"
+type = decimal
+default = "0"
+set = "0","3","4","5","7","9","10","11","15"
+optional = yes
+editable = yes
+help = "IRQ steered to the card. 0 polls the card on the system timer and needs no free IRQ."
+
+[SOCKET]
+display = "PC Card socket (0-3, blank = first card found)"
+type = decimal
+range = 0-3
+optional = yes
+editable = yes
+
+[MEMWINDOW]
+display = "Free 4 KB memory window (paragraph)"
+type = hexadecimal
+default = "0xD000"
+optional = yes
+editable = yes
+help = "Used only while setting the card up, to read its CIS and write its configuration register."
+
+[SSID]
+display = "Network name (SSID)"
+type = string
+strlength = 32
+optional = yes
+editable = yes
+help = "Leave blank to keep the SSID stored on the card."
+
+[WEPKEY1]
+display = "WEP key 1 (10 or 26 hex digits)"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY2]
+display = "WEP key 2"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY3]
+display = "WEP key 3"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[WEPKEY4]
+display = "WEP key 4"
+type = string
+strlength = 26
+optional = yes
+editable = yes
+
+[TXKEY]
+display = "WEP key used to transmit (1-4)"
+type = decimal
+default = "1"
+range = 1-4
+optional = yes
+editable = yes
+
+[AUTH]
+display = "Authentication"
+type = string
+strlength = 6
+default = "OPEN"
+set = "OPEN","SHARED"
+optional = yes
+editable = yes
+
+[ADHOC]
+display = "Ad-hoc network"
+type = string
+strlength = 3
+default = "NO"
+set = "NO","YES"
+optional = yes
+editable = yes
+
+[CHANNEL]
+display = "Channel (ad-hoc)"
+type = decimal
+range = 1-14
+optional = yes
+editable = yes
+
+[WEPSAVE]
+display = "Also store WEP keys in the card's flash"
+type = string
+strlength = 3
+default = "NO"
+set = "NO","YES"
+optional = yes
+editable = yes

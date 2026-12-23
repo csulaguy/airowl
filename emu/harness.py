@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+"""Run AIROWL.OS2 in Unicorn (16-bit, real mode stands in for the GDT: every selector is a paragraph)
+against a fake OS/2 kernel (DevHlp, DOSCALLS, PROTMAN), an 82365 socket controller and a register-level
+Aironet 340/350 model. Exercises INIT, Bind, Open, TransmitChain (virtual and physical buffers), a
+received frame through the interrupt path, TransferData, polled mode and the status IOCtl."""
+import struct, sys
+from unicorn import *
+from unicorn.x86_const import *
+
+DATA_SEG, CODE_SEG, STUB_SEG, STK_SEG = 0x1000, 0x2000, 0x5000, 0x3000
+PM_SEG, RP_SEG, PROT_SEG, BUF_SEG = 0x6000, 0x6800, 0x7000, 0x7800
+SEL_BASE = 0x9000                       # selectors handed out by AllocGDTSelector
+STOP = (STUB_SEG << 4) + 0xFF0
+MEMWIN = 0xD0000
+MAC = bytes([0x00, 0x40, 0x96, 0x12, 0x34, 0x56])
+fails = []
+
+def check(cond, what):
+    print(('  ok   ' if cond else '  FAIL ') + what)
+    if not cond: fails.append(what)
+
+# ------------------------------------------------------------------ hardware models
+class PCIC:
+    def __init__(s):
+        s.idx = 0
+        s.r = [[0] * 0x40 for _ in range(4)]
+        for k in range(4): s.r[k][0] = 0x84
+        s.cardsock = 1
+    def rd(s, port):
+        if port == 0x3E0: return s.idx
+        sock, reg = s.idx >> 6, s.idx & 0x3F
+        if reg == 1:
+            v = 0
+            if sock == s.cardsock:
+                v |= 0x0C
+                if s.r[sock][2] & 0x10: v |= 0x40
+                if s.r[sock][3] & 0x40: v |= 0x20
+            return v
+        return s.r[sock][reg]
+    def wr(s, port, v):
+        if port == 0x3E0: s.idx = v
+        else: s.r[s.idx >> 6][s.idx & 0x3F] = v
+    def iowin(s):
+        r = s.r[s.cardsock]
+        if not (r[6] & 0x40) or not (r[3] & 0x20): return None
+        return r[8] | (r[9] << 8)
+
+class Card:
+    def __init__(s):
+        s.ev = 0; s.inten = 0; s.status = 0; s.resp = [0, 0, 0]; s.parm = [0, 0, 0]
+        s.linkstat = 0
+        s.bufs = {}; s.bap = {0: [0, 0], 2: [0, 0]}
+        s.nextfid = 0x100; s.txfids = []; s.sent = []
+        s.rxfid = 0; s.txcompl = 0; s.txalloc = 0
+        s.enabled = False; s.cor = 0
+        cfg = bytearray(0xB0); struct.pack_into('<H', cfg, 0, 0xB0); cfg[10:16] = MAC
+        cap = bytearray(0x80); struct.pack_into('<H', cap, 0, 0x80)
+        cap[40:56] = b'PC4800 (emu)    '.ljust(16, b'\0')
+        struct.pack_into('<HH', cap, 118, 0x4251, 0x0017)
+        st = bytearray(0x70); struct.pack_into('<H', st, 0, 0x70); st[2:8] = MAC
+        struct.pack_into('<H', st, 14, 7); st[16:23] = b'EMUNET\0'
+        s.rids = {0xFF20: cfg, 0xFF10: bytearray(cfg), 0xFF00: cap, 0xFF50: st}
+    def buf(s, k):
+        return s.bufs.setdefault(k, bytearray(4096))
+    def command(s, c):
+        s.status = c & 0xFF; s.resp = [0, 0, 0]
+        cmd = c & 0xFF
+        if cmd == 0x21:                                  # ACCESS
+            rid = s.parm[0]
+            if c & 0x100:
+                data = bytearray(s.buf(rid)[:struct.unpack_from('<H', s.buf(rid))[0]])
+                if rid in (0xFF15, 0xFF16): s.rids[(rid, struct.unpack_from('<H', data, 2)[0])] = data
+                s.rids[rid] = data
+            else:
+                if rid not in s.rids:                    # every RID exists on the real card
+                    s.rids[rid] = bytearray(struct.pack('<H', 0x80)) + bytearray(0x7E)
+                s.buf(rid)[:len(s.rids[rid])] = s.rids[rid]
+        elif cmd == 0x0A:                                # ALLOCATETX
+            s.txalloc = s.nextfid; s.nextfid += 0x10; s.txfids.append(s.txalloc); s.ev |= 0x08
+        elif cmd == 0x0B:                                # TRANSMIT
+            b = s.buf(s.parm[0]); ln = struct.unpack_from('<H', b, 0x36)[0]
+            s.sent.append(bytes(b[0x38:0x38 + 12 + ln])); s.txcompl = s.parm[0]; s.ev |= 0x02
+        elif cmd == 0x01:
+            s.enabled = True; s.linkstat = 0x0400; s.ev |= 0x80
+        elif cmd == 0x02:
+            s.enabled = False
+        if c != 0x0004: s.ev |= 0x10
+    def inject(s, frame):
+        fid = 0x800; b = s.buf(fid)
+        struct.pack_into('<H', b, 0x36, len(frame) - 12); b[0x38:0x38 + len(frame)] = frame
+        s.rxfid = fid; s.ev |= 0x01
+    def rd(s, off):
+        if off == 0x00: return 0
+        if off == 0x08: return s.status
+        if 0x0a <= off <= 0x0e: return s.resp[(off - 0x0a) // 2]
+        if off == 0x10: return s.linkstat
+        if off in (0x1c, 0x1e): return 0x2000            # BAP done
+        if off == 0x20: return s.rxfid
+        if off == 0x22: return s.txalloc
+        if off == 0x24: return s.txcompl
+        if off == 0x30: return s.ev
+        if off == 0x32: return s.inten
+        if off in (0x36, 0x38):
+            k, o = s.bap[off - 0x36]; b = s.buf(k); s.bap[off - 0x36][1] += 2
+            return b[o] | (b[o + 1] << 8)
+        return 0
+    def wr(s, off, v):
+        if off == 0x00: s.command(v)
+        elif 0x02 <= off <= 0x06: s.parm[(off - 2) // 2] = v
+        elif off in (0x18, 0x1a): s.bap[off - 0x18][0] = v
+        elif off in (0x1c, 0x1e): s.bap[off - 0x1c][1] = v
+        elif off == 0x32: s.inten = v
+        elif off == 0x34: s.ev &= ~v
+        elif off in (0x36, 0x38):
+            k, o = s.bap[off - 0x36]; b = s.buf(k); b[o] = v & 0xFF; b[o + 1] = v >> 8
+            s.bap[off - 0x36][1] += 2
+
+CIS = [0x01, 0x03, 0xD9, 0x01, 0xFF,                   # device
+       0x20, 0x04, 0x5F, 0x01, 0x0A, 0x00,             # MANFID 015F/000A
+       0x1A, 0x05, 0x01, 0x0F, 0xE0, 0x03, 0x01,       # CONFIG: COR at 3E0h
+       0x1B, 0x08, 0xC1, 0x01, 0x19, 0x77, 0x55, 0x4D, 0x5D, 0x30,  # CFTABLE entry, index 1
+       0xFF]
+
+# ------------------------------------------------------------------ load the NE driver
+def load(path, mu):
+    d = open(path, 'rb').read()
+    ne = struct.unpack_from('<I', d, 0x3c)[0]
+    nseg = struct.unpack_from('<H', d, ne + 0x1c)[0]
+    segtab = ne + struct.unpack_from('<H', d, ne + 0x22)[0]
+    align = struct.unpack_from('<H', d, ne + 0x32)[0]
+    modtab = ne + struct.unpack_from('<H', d, ne + 0x28)[0]
+    imp = ne + struct.unpack_from('<H', d, ne + 0x2a)[0]
+    bases = [DATA_SEG, CODE_SEG]
+    for i in range(nseg):
+        off, ln, fl, mn = struct.unpack_from('<HHHH', d, segtab + i * 8)
+        fo = off << align
+        mu.mem_write(bases[i] << 4, d[fo:fo + ln])
+        if fl & 0x100:
+            r = fo + ln; n = struct.unpack_from('<H', d, r)[0]
+            for j in range(n):
+                atype, rtype, o, x, y = struct.unpack_from('<BBHHH', d, r + 2 + j * 8)
+                if rtype & 3 == 0:
+                    tseg, toff = bases[x - 1], y
+                elif rtype & 3 == 1:
+                    mo = struct.unpack_from('<H', d, modtab + (x - 1) * 2)[0]
+                    name = d[imp + mo + 1:imp + mo + 1 + d[imp + mo]].decode()
+                    assert name == 'DOSCALLS', name
+                    tseg, toff = STUB_SEG, 0x100 + y * 4
+                else:
+                    raise SystemExit('reloc type %d' % rtype)
+                seg_lin = bases[i] << 4
+                while True:                              # follow the chain unless additive
+                    nxt = struct.unpack_from('<H', mu.mem_read(seg_lin + o, 2))[0]
+                    if atype == 2: mu.mem_write(seg_lin + o, struct.pack('<H', tseg))
+                    elif atype == 3: mu.mem_write(seg_lin + o, struct.pack('<HH', toff, tseg))
+                    elif atype == 5: mu.mem_write(seg_lin + o, struct.pack('<H', toff))
+                    else: raise SystemExit('atype %d' % atype)
+                    if rtype & 4 or nxt == 0xFFFF: break
+                    o = nxt
+    return d
+
+# ------------------------------------------------------------------ the fake kernel
+class Env:
+    def __init__(s, drv, inifile):
+        s.mu = mu = Uc(UC_ARCH_X86, UC_MODE_16)
+        mu.mem_map(0, 0x100000)
+        load(drv, mu)
+        s.pcic, s.card = PCIC(), Card()
+        s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}
+        s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
+        s.ini = inifile
+        mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
+        mu.hook_add(UC_HOOK_CODE, s.stub, begin=STUB_SEG << 4, end=(STUB_SEG << 4) + 0xFFF)
+        mu.hook_add(UC_HOOK_CODE, s.lsl, begin=CODE_SEG << 4, end=(CODE_SEG << 4) + 0xFFFF)
+        mu.hook_add(UC_HOOK_INSN, s.port_in, None, 1, 0, UC_X86_INS_IN)
+        mu.hook_add(UC_HOOK_INSN, s.port_out, None, 1, 0, UC_X86_INS_OUT)
+        mu.hook_add(UC_HOOK_MEM_WRITE, s.memw, begin=SEL_BASE << 4, end=((SEL_BASE + 0x400) << 4))
+        s.cis_into(MEMWIN)
+
+    def cis_into(s, lin):
+        img = bytearray(b'\xFF' * 4096)
+        for i, b in enumerate(CIS): img[i * 2] = b
+        s.mu.mem_write(lin, bytes(img))
+
+    # string I/O goes through the same helpers in unicorn, so this sees rep insw/outsw too
+    def port_in(s, mu, port, size, ud):
+        if port in (0x3E0, 0x3E1): return s.pcic.rd(port)
+        if port in (0x40, 0x43):
+            s.pit = (getattr(s, 'pit', 0) + 997) & 0xFFFF
+            return (0xFFFF - s.pit) >> (8 if getattr(s, 'pithi', 0) else 0) & 0xFF if False else s.pitbyte()
+        io = s.pcic.iowin()
+        if io is not None and io <= port < io + 64:
+            v = s.card.rd(port - io)
+            return v if size == 2 else (v & 0xFF)
+        return 0xFFFF if size == 2 else 0xFF
+    def pitbyte(s):
+        # free-running counter that drops fast, so delays finish quickly
+        s.pitc = (getattr(s, 'pitc', 0xFFFF) - 40000) & 0xFFFF
+        s.pitflip = not getattr(s, 'pitflip', False)
+        return (s.pitc & 0xFF) if s.pitflip else (s.pitc >> 8)
+    def port_out(s, mu, port, size, value, ud):
+        if port in (0x3E0, 0x3E1):
+            s.pcic.wr(port, value & 0xFF)
+            if port == 0x3E1 and (s.pcic.idx & 0x3F) == 6:      # memory window 0 on/off
+                for sl, phys in s.selmap.items():
+                    if phys == MEMWIN:
+                        if value & 1: s.cis_into(sl << 4)
+                        else: s.mu.mem_write(sl << 4, b'\xFF' * 4096)
+            return
+        if port == 0x43: return
+        io = s.pcic.iowin()
+        if io is not None and io <= port < io + 64: s.card.wr(port - io, value)
+
+    def memw(s, mu, access, addr, size, value, ud):
+        sel = addr >> 4 & 0xFFF0
+        for sl, phys in s.selmap.items():
+            base = sl << 4
+            if phys == MEMWIN and base <= addr < base + 4096:
+                o = addr - base
+                s.card.cor = (o, value)
+
+    def lsl(s, mu, addr, size, ud):
+        if mu.mem_read(addr, 2) == b'\x0f\x03':          # lsl ax, ax  -> segment limit
+            ax = mu.reg_read(UC_X86_REG_AX)
+            mu.reg_write(UC_X86_REG_AX, 0x7FFF if ax == CODE_SEG else 0x3FFF)
+            mu.reg_write(UC_X86_REG_IP, mu.reg_read(UC_X86_REG_IP) + 3)
+
+    def args(s, n):
+        sp = s.mu.reg_read(UC_X86_REG_SP); ss = s.mu.reg_read(UC_X86_REG_SS)
+        return bytes(s.mu.mem_read((ss << 4) + sp + 4, n))
+    def far(s, p): return ((p >> 16) << 4) + (p & 0xFFFF)
+    def rd(s, lin, n): return bytes(s.mu.mem_read(lin, n))
+    def retf(s, pop=0, ax=None, cf=0):
+        mu = s.mu
+        if ax is not None: mu.reg_write(UC_X86_REG_AX, ax)
+        fl = mu.reg_read(UC_X86_REG_EFLAGS)
+        mu.reg_write(UC_X86_REG_EFLAGS, (fl | 1) if cf else (fl & ~1))
+        sp = mu.reg_read(UC_X86_REG_SP); ss = mu.reg_read(UC_X86_REG_SS)
+        ip, cs = struct.unpack('<HH', s.rd((ss << 4) + sp, 4))
+        mu.reg_write(UC_X86_REG_SP, sp + 4 + pop)
+        mu.reg_write(UC_X86_REG_CS, cs); mu.reg_write(UC_X86_REG_IP, ip)
+
+    def stub(s, mu, addr, size, ud):
+        o = addr - (STUB_SEG << 4)
+        if addr == STOP: mu.emu_stop(); return
+        if o == 0:                                       # DevHlp
+            dl = mu.reg_read(UC_X86_REG_DL); ax = mu.reg_read(UC_X86_REG_AX); bx = mu.reg_read(UC_X86_REG_BX)
+            if dl == 0x1B: s.irq = (ax, bx); s.retf()
+            elif dl == 0x31: s.eoi += 1; s.retf()
+            elif dl == 0x1D: s.timer = ax; s.retf()
+            elif dl == 0x2D:
+                es = mu.reg_read(UC_X86_REG_ES); di = mu.reg_read(UC_X86_REG_DI); cx = mu.reg_read(UC_X86_REG_CX)
+                for k in range(cx):
+                    sel = SEL_BASE + len(s.sels) * 0x100; s.sels.append(sel)
+                    mu.mem_write((es << 4) + di + 2 * k, struct.pack('<H', sel))
+                s.retf()
+            elif dl == 0x2E:
+                phys = (ax << 16) | bx; sel = mu.reg_read(UC_X86_REG_SI); cx = mu.reg_read(UC_X86_REG_CX)
+                s.selmap[sel] = phys
+                if phys == MEMWIN: mu.mem_write(sel << 4, b'\xFF' * 4096)
+                else: mu.mem_write(sel << 4, s.rd(phys, cx or 0x10000))
+                s.retf()
+            elif dl == 0x27: s.retf()                    # VerifyAccess ok
+            else: print('  DevHlp %02x not modelled' % dl); s.retf(cf=1)
+            return
+        ordn = (o - 0x100) // 4
+        if ordn == 138:                                  # DosWrite(h, buf, len, pwritten)
+            pw, ln, buf, h = struct.unpack('<IHIH', s.args(12))
+            s.out += s.rd(s.far(buf), ln).decode('latin1'); s.retf(12, 0)
+        elif ordn == 70:                                 # DosOpen
+            a = s.args(26); name = s.far(struct.unpack_from('<I', a, 22)[0]); ph = s.far(struct.unpack_from('<I', a, 18)[0])
+            nm = s.rd(name, 9); mu.mem_write(ph, struct.pack('<H', 7))
+            s.retf(26, 0 if nm.startswith(b'PROTMAN$') else 110)
+        elif ordn == 59: s.retf(2, 0)                    # DosClose
+        elif ordn == 53:                                 # DosDevIOCtl(data, parm, fn, cat, h)
+            h, cat, fn, parm, data = struct.unpack('<HHHII', s.args(14))
+            rq = s.far(parm); op = struct.unpack('<H', s.rd(rq, 2))[0]
+            if cat == 0x81 and fn == 0x58 and op == 1:
+                mu.mem_write(rq + 4, struct.pack('<HH', 0, PM_SEG)); mu.mem_write(rq + 2, b'\0\0')
+            elif cat == 0x81 and fn == 0x58 and op == 2:
+                cc = struct.unpack('<I', s.rd(rq + 4, 4))[0]; s.registered = cc
+                mu.mem_write(s.far(cc) + 0x20, struct.pack('<H', 5))    # CcModuleID
+                mu.mem_write(rq + 2, b'\0\0')
+            s.retf(14, 0)
+        elif o >= 0x400:                                 # fake protocol's lower dispatch
+            k = (o - 0x400) // 0x10
+            if k == 2:                                   # RxLookahead(macid, size, avail, buf, ind, ds)
+                ds, ind, buf, avail, size, macid = struct.unpack('<HIIHHH', s.args(16))
+                s.lookahead.append((macid, size, avail, s.rd(s.far(buf), avail)))
+                s.retf(16, 0)
+            elif k == 3:
+                s.indcomplete += 1; s.retf(4, 0)
+            else:
+                print('  protocol dispatch %d called' % k); s.retf(0, 0)
+        else:
+            print('  unexpected stub %04x' % o); mu.emu_stop()
+
+    def call_far(s, cs, ip, pushes=b'', regs=None):
+        mu = s.mu
+        sp = 0xFFF0 - len(pushes) - 4
+        mu.mem_write((STK_SEG << 4) + sp, struct.pack('<HH', STOP & 0xF, (STOP >> 4)) + pushes)
+        mu.reg_write(UC_X86_REG_SS, STK_SEG); mu.reg_write(UC_X86_REG_SP, sp)
+        mu.reg_write(UC_X86_REG_DS, 0x4000); mu.reg_write(UC_X86_REG_ES, 0x4000)
+        for r, v in (regs or {}).items(): mu.reg_write(r, v)
+        mu.reg_write(UC_X86_REG_CS, cs); mu.reg_write(UC_X86_REG_IP, ip)
+        try:
+            mu.emu_start((cs << 4) + ip, STOP, count=20000000)
+        except UcError:
+            c, i = mu.reg_read(UC_X86_REG_CS), mu.reg_read(UC_X86_REG_IP)
+            print('  CRASH at %04x:%04x bytes %s' % (c, i, s.rd((c << 4) + i, 8).hex()))
+            raise
+        return mu.reg_read(UC_X86_REG_AX)
+
+    def pascal(s, fptr, *args):
+        """args: (value, size) left to right; pascal pushes left first so the last ends up lowest"""
+        b = b''
+        for v, n in args: b = struct.pack('<H' if n == 2 else '<I', v) + b
+        return s.call_far(fptr >> 16, fptr & 0xFFFF, b)
+
+# ------------------------------------------------------------------ PROTOCOL.INI tree and a fake protocol
+def build_ini(mu, keys):
+    """keys: list of (keyword, value) - int or str"""
+    base = PM_SEG << 4
+    o = 0x18
+    mu.mem_write(base, struct.pack('<II', 0, 0) + b'AIROWL_NIF'.ljust(16, b'\0'))
+    offs = []
+    for kw, val in keys:
+        if isinstance(val, int): par = struct.pack('<HHi', 0, 4, val)
+        else: v = val.encode() + b'\0'; par = struct.pack('<HH', 1, len(v)) + v
+        ent = struct.pack('<II', 0, 0) + kw.encode().ljust(16, b'\0') + struct.pack('<H', 1) + par
+        offs.append((o, len(ent))); mu.mem_write(base + o, ent); o += (len(ent) + 1) & ~1
+    for i, (eo, _) in enumerate(offs):
+        nxt = (PM_SEG << 16) | offs[i + 1][0] if i + 1 < len(offs) else 0
+        mu.mem_write(base + eo, struct.pack('<I', nxt))
+
+def fake_protocol(mu):
+    base = PROT_SEG << 4
+    ldp = (PROT_SEG << 16) | 0x100
+    cc = bytearray(64); struct.pack_into('<HH', cc, 0, 64, 0x0102); cc[16:24] = b'TCPIP_NI'
+    struct.pack_into('<HH', cc, 0x2C, 9, 0x4321); struct.pack_into('<I', cc, 0x3C - 0x0C + 0x0C + 0x00, 0)
+    # CcLDp at offset 0x3C - 8 (SysReq 0x30, SCp 0x34, SSp 0x38, UDp 0x3C, LDp 0x40)? compute below
+    mu.mem_write(base, bytes(cc))
+    mu.mem_write(base + 0x100, struct.pack('<II', (PROT_SEG << 16), 0) +
+                 b''.join(struct.pack('<HH', 0x400 + k * 0x10, STUB_SEG) for k in range(6)))
+    return base, ldp
+
+def main():
+    drv = sys.argv[1] if len(sys.argv) > 1 else 'out/AIROWL.OS2'
+    for mode, irqv in (('interrupt', 10), ('polled', 0)):
+        print('== %s mode' % mode)
+        e = Env(drv, None); mu = e.mu
+        build_ini(mu, [('DRIVERNAME', 'AIROWL$'), ('IOBASE', 0x140), ('INTERRUPT', irqv),
+                       ('MEMWINDOW', 0xD000), ('SSID', 'EMUNET'), ('WEPKEY1', '0102030405'), ('TXKEY', 1)])
+        rp = RP_SEG << 4
+        mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
+        mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))          # DevHlp = 5000:0000
+        e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+        st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
+        print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
+        check(st == 0x0100, 'INIT status %04x' % st)
+        check(e.registered is not None, 'registered with PROTMAN')
+        cc = e.far(e.registered)
+        ccb = e.rd(cc, 64)
+        check(ccb[12:22] == b'AIROWL_NIF', 'CcName from the PROTOCOL.INI section')
+        check(e.pcic.r[1][3] & 0x20 and (e.pcic.r[1][3] & 0x0F) == irqv, 'socket 1 in I/O mode, IRQ %d' % irqv)
+        check(e.card.cor and e.card.cor[0] == 0x3E0 and e.card.cor[1] == 0x41, 'COR 41h written at 3E0h')
+        check(bytes(e.card.rids[0xFF11][4:10]) == b'EMUNET', 'SSID written to the card')
+        k = e.card.rids.get((0xFF15, 0)); t = e.card.rids.get((0xFF15, 0xFFFF))
+        check(k is not None and bytes(k[12:17]) == b'\x01\x02\x03\x04\x05' and struct.unpack_from('<H', k, 10)[0] == 5, 'WEP key 1 written (40-bit)')
+        check(t is not None and t[4] == 0, 'transmit key = key 1')
+        check(struct.unpack_from('<H', e.card.rids[0xFF10], 0x3E)[0] == 0x0101, 'authType = open + WEP')
+        authtype = struct.unpack_from('<H', e.card.rids[0xFF10], 0x40 - 0x00 + 0x00 - 0x00 + 0)[0]
+        check(len(e.card.txfids) == 3, 'three TX buffers allocated')
+        check(e.card.enabled, 'MAC enabled')
+        check((e.irq is not None) == (irqv != 0), 'SetIRQ %s' % (e.irq,))
+        check(e.timer is not None, 'timer registered')
+        check(e.card.inten == (0x1587 if irqv else 0), 'card interrupt mask %04x' % e.card.inten)
+
+        # tables
+        sysreq = struct.unpack_from('<I', ccb, 0x24)[0]
+        scp = e.far(struct.unpack_from('<I', ccb, 0x28)[0])
+        udp = e.far(struct.unpack_from('<I', ccb, 0x30)[0])
+        msc = e.rd(scp, 100)
+        check(msc[2:11] == b'DIX+802.3' and msc[0x14:0x1a] == MAC, 'MSSC type and permanent address')
+        # bind a fake protocol
+        pbase, ldp = fake_protocol(mu)
+        mu.mem_write(pbase + 0x34, struct.pack('<I', ldp))          # its CcLDp
+        mu.mem_write(pbase + 0x20, struct.pack('<HH', 9, 0x4321))   # its CcModuleID, CcDataSeg
+        out = (BUF_SEG << 4)
+        mu.mem_write(out, b'\0' * 4)
+        r = e.pascal(sysreq, ((PROT_SEG << 16), 4), ((BUF_SEG << 16), 4), (0, 2), (2, 2), (0, 2))
+        check(r == 0 and struct.unpack('<I', e.rd(out, 4))[0] == e.registered, 'Bind returns our CC')
+        genreq, txchain, txdata, rxrel, indon, indoff = struct.unpack_from('<6I', e.rd(udp + 4, 24))
+        check(e.pascal(genreq, (9, 2), (1, 2), (0, 2), (0, 4), (4, 2), (0, 2)) == 0, 'OpenAdapter')
+        check(e.pascal(genreq, (9, 2), (2, 2), (3, 2), (0, 4), (7, 2), (0, 2)) == 0, 'SetPacketFilter directed+broadcast')
+        # transmit: immediate header + one virtual block + one physical block
+        frame = bytes.fromhex('ffffffffffff') + MAC + b'\x08\x06' + bytes(range(28)) + b'odd'
+        tx = BUF_SEG << 4
+        mu.mem_write(tx + 0x100, frame[:14]); mu.mem_write(tx + 0x200, frame[14:30]); mu.mem_write(0x88000, frame[30:])
+        desc = struct.pack('<HIH', 14, (BUF_SEG << 16) | 0x100, 2)
+        desc += struct.pack('<BBHI', 1, 0, 16, (BUF_SEG << 16) | 0x200)
+        desc += struct.pack('<BBHI', 0, 0, len(frame) - 30, 0x88000)
+        mu.mem_write(tx, desc)
+        r = e.pascal(txchain, (9, 2), (0x77, 2), ((BUF_SEG << 16), 4), (0, 2))
+        check(r == 0 and e.card.sent and e.card.sent[-1] == frame, 'TransmitChain sends the frame (%d bytes, odd length)' % len(frame))
+        # receive through the interrupt path (or the timer in polled mode)
+        rx = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes(range(100))
+        e.card.inject(rx)
+        if irqv:
+            e.call_far(CODE_SEG, e.irq[0])
+            check(e.eoi == 1, 'EOI issued')
+        else:
+            e.call_far(CODE_SEG, e.timer)
+        check(len(e.lookahead) == 1 and e.lookahead[0][3] == rx and e.lookahead[0][0] == 5,
+              'ReceiveLookahead got the frame with our MAC id')
+        check(e.indcomplete == 1, 'IndicationComplete')
+        check(not (e.card.ev & 1), 'RX event acknowledged')
+        check(e.card.inten == (0x1587 if irqv else 0), 'card interrupts re-enabled')
+        # TransferData from inside ReceiveLookahead: the protocol's lookahead routine is real x86 code
+        THUNK = 0x5800
+        code = bytes([0x55, 0x68, 0x00, 0x78, 0x68, 0x00, 0x03, 0x6A, 0x0E, 0x68, 0x00, 0x78, 0x68, 0x10, 0x03,
+                      0x6A, 0x00, 0x9A]) + struct.pack('<I', txdata) + bytes([0x5D, 0xEA, 0x20, 0x04, 0x00, 0x50])
+        mu.mem_write(THUNK << 4, code)
+        mu.mem_write((PROT_SEG << 4) + 0x100 + 8 + 2 * 4, struct.pack('<HH', 0, THUNK))   # RxLookahead -> thunk
+        mu.mem_write((BUF_SEG << 4) + 0x300, b'\0\0')
+        mu.mem_write((BUF_SEG << 4) + 0x310, struct.pack('<HBBHI', 1, 1, 0, 50, (BUF_SEG << 16) | 0x400))
+        rx2 = MAC + bytes.fromhex('001122334455') + b'\x08\x00' + bytes(range(200, 255)) * 2
+        e.card.inject(rx2)
+        if irqv: e.call_far(CODE_SEG, e.irq[0])
+        else: e.call_far(CODE_SEG, e.timer)
+        copied = struct.unpack('<H', e.rd((BUF_SEG << 4) + 0x300, 2))[0]
+        check(copied == 50 and e.rd((BUF_SEG << 4) + 0x400, 50) == rx2[14:64], 'TransferData inside lookahead copies 50 bytes from offset 14')
+        check(len(e.lookahead) == 2, 'lookahead still reported after TransferData')
+        # a frame for someone else is filtered out
+        e.card.inject(bytes.fromhex('020000000001') + bytes(6) + b'\x08\x00' + bytes(50))
+        if irqv: e.call_far(CODE_SEG, e.irq[0])
+        else: e.call_far(CODE_SEG, e.timer)
+        check(len(e.lookahead) == 2, 'frame for another station not indicated')
+        # status ioctl
+        data = 0x8C000
+        mu.mem_write(rp, bytes([29, 0, 0x10]) + b'\0' * 26)
+        mu.mem_write(rp + 13, bytes([0x91, 1])); mu.mem_write(rp + 19, struct.pack('<HH', 0, data >> 4))
+        e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
+        st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
+        ver = e.rd(data, 8)
+        check(st == 0x0100 and ver[2:8] == MAC, 'status IOCtl returns the MAC')
+    print('ALL PASSED' if not fails else '%d FAILED' % len(fails))
+    return 1 if fails else 0
+
+if __name__ == '__main__':
+    sys.exit(main())

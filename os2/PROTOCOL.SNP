@@ -1,0 +1,11 @@
+; Add to \IBMCOM\PROTOCOL.INI (and bind it: in [PROT_MAN]'s protocol section, e.g. [TCPIP_nif],
+; set   Bindings = AIROWL_nif ). Keywords are explained in AIROWL.NIF and README.TXT.
+[AIROWL_nif]
+   DriverName = AIROWL$
+   IOBASE = 0x140
+   INTERRUPT = 0
+   MEMWINDOW = 0xD000
+   SSID = "YOUR-SSID"
+;  WEPKEY1 = "0123456789"
+;  TXKEY = 1
+;  AUTH = "OPEN"

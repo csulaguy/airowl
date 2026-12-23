@@ -1,0 +1,79 @@
+; SPDX-License-Identifier: BSD-3-Clause
+; AIROWL.OS2: device header (must be the first thing in the first data segment) and the far entry
+; points the kernel calls: strategy, interrupt, timer.
+
+.386p
+
+DGROUP  group _DATA, CONST, CONST2, _BSS
+
+_DATA   segment word public use16 'DATA'
+        public  _devhdr
+_devhdr dd      -1                      ; next driver
+        dw      8880h                   ; character device, open/close, OS/2 (level 1)
+        dw      offset _TEXT:strat_entry
+        dw      0                       ; no IDC
+        db      'AIROWL$ '
+        dw      0, 0, 0, 0
+_DATA   ends
+CONST   segment word public use16 'DATA'
+CONST   ends
+CONST2  segment word public use16 'DATA'
+CONST2  ends
+_BSS    segment word public use16 'BSS'
+_BSS    ends
+
+_TEXT   segment word public use16 'CODE'
+        assume  cs:_TEXT, ds:DGROUP
+
+        extrn   _strat_c:near
+        extrn   _irq_c:near
+        extrn   _timer_c:near
+        public  _irq_entry, _timer_entry
+
+; ES:BX = request packet
+strat_entry proc far
+        push    ds
+        push    es
+        pusha
+        mov     ax, DGROUP
+        mov     ds, ax
+        push    es
+        push    bx
+        call    _strat_c
+        add     sp, 4
+        popa
+        pop     es
+        pop     ds
+        retf
+strat_entry endp
+
+; returns CF clear: interrupt was ours
+_irq_entry proc far
+        push    ds
+        push    es
+        pusha
+        mov     ax, DGROUP
+        mov     ds, ax
+        call    _irq_c
+        popa
+        pop     es
+        pop     ds
+        clc
+        retf
+_irq_entry endp
+
+_timer_entry proc far
+        push    ds
+        push    es
+        pusha
+        mov     ax, DGROUP
+        mov     ds, ax
+        call    _timer_c
+        popa
+        pop     es
+        pop     ds
+        retf
+_timer_entry endp
+
+_TEXT   ends
+        end

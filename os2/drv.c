@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 15
+#define DRV_MINOR 16
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1141,7 +1141,17 @@ static int cs_tuple(u16 sock, u8 code, int next)
     cs_t.offs = 0;
     cs_t.max = sizeof(cs_t.data);
     cs_call(0xAF0D, cs_handle, &cs_t, sizeof(cs_t));      /* GetTupleData */
-    return cs_cf ? -1 : 0;
+    if (cs_cf) return -1;
+    /* IBM's Card Services hands back the tuple with its code and link bytes in front; read it again
+       from offset 2 then (3Com's ELPC3 does the same) */
+    if (cs_t.len >= 2 && cs_t.data[0] == code) {
+        fmemcpy(&cs_t, &cs_t2, 0x12);
+        cs_t.offs = 2;
+        cs_t.max = sizeof(cs_t.data);
+        cs_call(0xAF0D, cs_handle, &cs_t, sizeof(cs_t));
+        if (cs_cf) return -1;
+    }
+    return 0;
 }
 
 static void cs_release(void)
@@ -1347,8 +1357,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.15 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.15 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.16 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.16 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

@@ -2,6 +2,14 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.16
+- IBM's Card Services returns tuple data with the tuple's code and link bytes in front, so 0.14/0.15 read the
+  Aironet's manufacturer ID as 0420/015F and left the card alone. When the first byte is the tuple code, the
+  tuple is read again from offset 2, as 3Com's ELPC3 does.
+
+## 0.15
+- The verbose log records every Card Services call with its status, and every Card Services event.
+
 ## 0.14 (not yet hardware-tested)
 - **Card Services client.** With IBM's `PCMCIA.SYS` loaded, AIROWL registers with Card Services when the protocols bind
   and gets its I/O window, IRQ and configuration from it instead of programming the socket controller. Card removal,

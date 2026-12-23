@@ -191,7 +191,7 @@ class Env:
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
         s.cs = opts.get('cs'); s.cs_async = opts.get('cs_async', False); s.cslog = []; s.cscb = None; s.chain = None
         s.cs_pending = []; s.blocks = 0; s.runs = 0; s.pcic_touch = 0; s.cs_io = None; s.cs_irq = 0
-        s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}
+        s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}; s.cs_tuplehdr = opts.get('cs_tuplehdr', True)
         s.ini = inifile
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
         mu.hook_add(UC_HOOK_CODE, s.stub, begin=STUB_SEG << 4, end=(STUB_SEG << 4) + 0xFFF)
@@ -421,7 +421,9 @@ class Env:
             tl = s.cis_tuples()
             if fn == 0x0D:
                 cur = struct.unpack_from('<I', a, 0x0C)[0]
-                data = [d for o, c, d in tl if o == cur][0][a[5]:]
+                body = [(c, d) for o, c, d in tl if o == cur][0]
+                full = [body[0], len(body[1])] + list(body[1]) if s.cs_tuplehdr else list(body[1])
+                data = full[a[5]:]                       # IBM's PCMCIA.SYS: code and link come first
                 mx = struct.unpack_from('<H', a, 0x10)[0]; n = min(len(data), mx)
                 struct.pack_into('<H', a, 0x12, n); a[0x14:0x14 + n] = bytes(data[:n]); return ok()
             start = 0 if fn == 0x07 else struct.unpack_from('<I', a, 0x0C)[0] + 1
@@ -753,6 +755,9 @@ def cs_scenarios(drv):
     cs_event(e, 0x0B, 0)
     r, f = cs_tx(e, 5)
     check(e.card.enabled and r == 0 and e.card.sent and e.card.sent[-1] == f, 'resume: card set up again, transmit works')
+    # a Card Services that returns tuple bodies only (the PC Card standard's way)
+    e = cs_init(drv, keys, {'cs': True, 'cs_tuplehdr': False}); cs_bind(e)
+    check(e.card.enabled and e.card.cor == (0x3E0, 0x41), 'tuple data without the header (standard CS) also works')
     # registration callbacks delivered while Bind is blocked
     e = cs_init(drv, keys, {'cs': True, 'cs_async': True})
     cs_bind(e)

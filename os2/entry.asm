@@ -33,7 +33,7 @@ _TEXT   segment word public use16 'CODE'
         extrn   _irq_c:near
         extrn   _timer_c:near
         extrn   _cscb_c:near
-        public  _irq_entry, _timer_entry, _cs_call, _cs_cb_entry
+        public  _irq_entry, _timer_entry, _cs_call_raw, _cs_cb_entry
 
 ; ES:BX = request packet
 strat_entry proc far
@@ -96,7 +96,7 @@ _timer_entry endp
 ; Card Services through PCMCIA$'s IDC entry, PC Card register binding: AH=AFh AL=function, DX=handle,
 ; ES:BX=arguments, CX=their length, DI:SI=our callback (RegisterClient). Carry = error, AX = status.
 ; As 3Com's ELPC3 does it: our own DS on the call; the callee loads its own.
-_cs_call proc near
+_cs_call_raw proc near
         push    bp
         mov     bp, sp
         push    bx
@@ -126,7 +126,7 @@ _cs_call proc near
         pop     bx
         pop     bp
         ret
-_cs_call endp
+_cs_call_raw endp
 
 ; Card Services event callback: AL = event, CX = socket, DX = info
 _cs_cb_entry proc far

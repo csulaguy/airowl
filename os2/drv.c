@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 14
+#define DRV_MINOR 15
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1088,7 +1088,24 @@ static int hw_init(void)
  * and set up after it completes; later ones are set up from the callback. */
 extern void __far *cs_entry;
 extern u16 cs_dx, cs_cf;
-extern u16 __cdecl cs_call(u16 fn, u16 handle, void __far *arg, u16 len);
+extern u16 __cdecl cs_call_raw(u16 fn, u16 handle, void __far *arg, u16 len);
+/* every Card Services call, logged with its result in verbose mode */
+static u16 cs_call(u16 fn, u16 handle, void __far *arg, u16 len)
+{
+    static const u8 code[] = { 0x07, 0x0A, 0x0D, 0x10, 0x1B, 0x1C, 0x1E, 0x1F, 0x20, 0x30 };
+    static const char *name[] = { "GetFirstTuple", "GetNextTuple", "GetTupleData", "RegisterClient", "ReleaseIO",
+                                  "ReleaseIRQ", "ReleaseConfiguration", "RequestIO", "RequestIRQ", "RequestConfiguration" };
+    u16 r = cs_call_raw(fn, handle, arg, len), i;
+    if (verbose) {
+        for (i = 0; i < sizeof(code) && code[i] != (u8)fn; i++) ;
+        if (cs_cf) dlog("  CS %s failed: status %02X", i < sizeof(code) ? name[i] : (char *)"?", r);
+        else if (fn == 0xAF1F) dlog("  CS RequestIO: %Xh, %u ports", ((u16 __far *)arg)[1], ((u8 __far *)arg)[4]);
+        else if (fn == 0xAF20) dlog("  CS RequestIRQ: IRQ %u", ((u8 __far *)arg)[4]);
+        else if (fn == 0xAF10) dlog("  CS RegisterClient: handle %04X", cs_dx);
+        else if (fn != 0xAF0D) dlog("  CS %s ok", i < sizeof(code) ? name[i] : (char *)"?");
+    }
+    return r;
+}
 static u16 cs_tab[6];                   /* AttachDD: real off/cs/ds, protect off/cs/ds */
 static u16 cs_handle, cs_sock, cs_pend = 0xFFFF;
 
@@ -1236,6 +1253,9 @@ void __cdecl cscb_c(u16 ev, u16 sock, u16 info)
 {
     u16 want = (p.sock & 0x80) ? (p.sock & 3) : 0xFFFF;
     (void)info;
+    if (verbose) dlog("  CS event %02X, socket %u, info %04X%s", ev, sock, info,
+                                ev == 0x40 ? (char *)" (insertion)" : ev == 0x05 ? (char *)" (removal)" :
+                                ev == 0x82 ? (char *)" (registration complete)" : (char *)"");
     switch (ev) {
     case 0x40:                          /* CARD_INSERTION */
         if (cs_have || (want != 0xFFFF && sock != want)) break;
@@ -1327,8 +1347,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.14 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.14 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.15 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.15 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

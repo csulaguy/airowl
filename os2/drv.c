@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 20
+#define DRV_MINOR 21
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -107,6 +107,16 @@ static int dh_settimer(u16 off)
         mov r, ax
     }
     return r;
+}
+
+/* ResetTimer: a driver that fails INIT is unloaded, and a timer left registered then calls freed code */
+static void dh_resettimer(u16 off)
+{
+    _asm {
+        mov ax, off
+        mov dl, 1Eh
+        call dword ptr DevHlp
+    }
 }
 
 static int dh_allocgdt(u16 __far *sels, u16 n)
@@ -1373,8 +1383,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.20 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.20 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.21 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.21 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
@@ -1422,7 +1432,12 @@ static u16 init(u8 __far *rp)
     msc.MscInterrupt = irq;
     if (dh_settimer(FP_OFF(timer_entry))) dlog("warning: no timer");
 
-    if (pm_call(h, 2, &cc, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN refused registration (%x)", rq.status); return 0x810C; }
+    if (pm_call(h, 2, &cc, 0, &rq) != 0) {
+        DosClose(h); dlog("PROTMAN refused registration (%x)", rq.status);
+        dh_resettimer(FP_OFF(timer_entry));
+        if (irq) dh_unsetirq(irq);
+        return 0x810C;
+    }
     DosClose(h);
 
     if (!csmode) {

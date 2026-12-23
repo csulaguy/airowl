@@ -197,7 +197,7 @@ class Env:
         s.cs_pending = []; s.blocks = 0; s.runs = 0; s.pcic_touch = 0; s.cs_io = None; s.cs_irq = 0
         s.dead_io = opts.get('dead_io', ())             # windows where the card never answers (140h on a 755C)
         s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}; s.cs_tuplehdr = opts.get('cs_tuplehdr', True)
-        s.ini = inifile
+        s.ini = inifile; s.pm_refuse = opts.get('pm_refuse', False)
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
         mu.hook_add(UC_HOOK_CODE, s.stub, begin=STUB_SEG << 4, end=(STUB_SEG << 4) + 0xFFF)
         mu.hook_add(UC_HOOK_CODE, s.lsl, begin=CODE_SEG << 4, end=(CODE_SEG << 4) + 0xFFFF)
@@ -312,6 +312,7 @@ class Env:
             elif dl == 0x1C: s.irq = None; s.prevline = False; s.retf()
             elif dl == 0x31: s.eoi += 1; s.retf()
             elif dl == 0x1D: s.timer = ax; s.retf()
+            elif dl == 0x1E: s.timer = None; s.retf()
             elif dl == 0x2D:
                 es = mu.reg_read(UC_X86_REG_ES); di = mu.reg_read(UC_X86_REG_DI); cx = mu.reg_read(UC_X86_REG_CX)
                 for k in range(cx):
@@ -367,6 +368,8 @@ class Env:
             rq = s.far(parm); op = struct.unpack('<H', s.rd(rq, 2))[0]
             if cat == 0x81 and fn == 0x58 and op == 1:
                 mu.mem_write(rq + 4, struct.pack('<HH', 0, PM_SEG)); mu.mem_write(rq + 2, b'\0\0')
+            elif cat == 0x81 and fn == 0x58 and op == 2 and s.pm_refuse:
+                mu.mem_write(rq + 2, struct.pack('<H', 0x0023))
             elif cat == 0x81 and fn == 0x58 and op == 2:
                 cc = struct.unpack('<I', s.rd(rq + 4, 4))[0]; s.registered = cc
                 mu.mem_write(s.far(cc) + 0x20, struct.pack('<H', 5))    # CcModuleID
@@ -826,6 +829,8 @@ def scenarios(drv):
     check(e.status == 0x0100 and e.pcic.iowin() == 0x280 and e.irq and e.irq[1] == 3, 'quoted lists "0x140, 0x280" / "15,3,0" -> 280h, IRQ 3')
     e = init_only(drv, [('IOBASE', '0x140,0x280')], {'bootreads': 5000})
     check(e.status == 0x0100 and e.pcic.iowin() == 0x140, 'direct mode, slow firmware start: waits for the card, first window 140h kept')
+    e = init_only(drv, [('INTERRUPT', 10)], {'pm_refuse': True})
+    check(e.status == 0x810C and e.timer is None and e.irq is None, 'INIT failing at PROTMAN: timer and IRQ unregistered before the driver is unloaded')
     e = init_only(drv, [('TXPOWER', 100)])
     check(e.status == 0x0100 and struct.unpack_from('<H', e.card.rids[0xFF10], 116)[0] == 100, 'TXPOWER 100 written to the card')
     e = init_only(drv, [])

@@ -2,6 +2,11 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.21
+- If INIT fails after the timer is registered (PROTMAN refusing the registration), the timer and IRQ are
+  unregistered first. Before, OS/2 unloaded the driver with its timer still registered, and the kernel later
+  called freed code.
+
 ## 0.20
 - Prints its own selectors at boot (data, code, the three GDT selectors), to match against kernel trap screens.
   0.19 under IBM's Card Services still traps at boot on the 755C with GDT selector 09D8 in the trap registers.

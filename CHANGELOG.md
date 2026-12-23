@@ -2,6 +2,10 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.20
+- Prints its own selectors at boot (data, code, the three GDT selectors), to match against kernel trap screens.
+  0.19 under IBM's Card Services still traps at boot on the 755C with GDT selector 09D8 in the trap registers.
+
 ## OWLCS 0.1 (new)
 - `OWLCS.SYS`: our own Card Services and Socket Services for 82365-type sockets (ThinkPad 7xx), replacing IBM's
   `PCMCIA.SYS` + `IBM2SS01.SYS`. Same device name and calling convention, so AIROWL and IBM's clients work

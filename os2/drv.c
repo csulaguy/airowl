@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 19
+#define DRV_MINOR 20
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1373,12 +1373,18 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.19 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.19 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.20 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.20 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
     sel_attr = sels[0]; sel_tx = sels[1]; sel_td = sels[2];
+    {
+        u16 myds = getds(), mycs;
+        _asm { mov ax, cs
+               mov mycs, ax }
+        dlog("selectors: data %04X, code %04X, GDT %04X %04X %04X", myds, mycs, sel_attr, sel_tx, sel_td);
+    }
 
     if (DosOpen("PROTMAN$", &h, &action, 0, 0, 1, 0x0042, 0)) { dlog("can't open PROTMAN$ (PROTMAN.OS2 must load first)"); return 0x810C; }
     if (pm_call(h, 1, 0, 0, &rq) != 0) { DosClose(h); dlog("PROTMAN: no configuration"); return 0x810C; }

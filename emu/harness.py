@@ -191,6 +191,7 @@ class Env:
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
         s.cs = opts.get('cs'); s.cs_async = opts.get('cs_async', False); s.cslog = []; s.cscb = None; s.chain = None
         s.cs_pending = []; s.blocks = 0; s.runs = 0; s.pcic_touch = 0; s.cs_io = None; s.cs_irq = 0
+        s.dead_io = opts.get('dead_io', ())             # windows where the card never answers (140h on a 755C)
         s.cs_refuse_io = opts.get('cs_refuse_io', ()); s.cs_args = {}; s.cs_tuplehdr = opts.get('cs_tuplehdr', True)
         s.ini = inifile
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
@@ -224,7 +225,7 @@ class Env:
             s.pit = (getattr(s, 'pit', 0) + 997) & 0xFFFF
             return (0xFFFF - s.pit) >> (8 if getattr(s, 'pithi', 0) else 0) & 0xFF if False else s.pitbyte()
         io = s.pcic.iowin()
-        if io is not None and io <= port < io + 64:
+        if io is not None and io <= port < io + 64 and io not in s.dead_io:
             v = s.card.rd(port - io)
             return v if size == 2 else (v & 0xFF)
         return 0xFFFF if size == 2 else 0xFF
@@ -773,6 +774,11 @@ def cs_scenarios(drv):
     e = cs_init(drv, [('IOBASE', '0x140,0x280')] + keys, {'cs': True, 'cs_refuse_io': (0x140,)})
     cs_bind(e)
     check(e.cs_io == 0x280 and e.card.enabled, 'I/O 140h refused by Card Services -> 280h from the list')
+    # the card never answers at 140h (seen on a ThinkPad 755C): next window from the list
+    e = cs_init(drv, [('IOBASE', '0x140,0x280,0x340')] + keys, {'cs': True, 'dead_io': (0x140,)}); cs_bind(e)
+    r, f = cs_tx(e, 9)
+    check(e.cs_io == 0x280 and e.card.enabled and r == 0 and e.card.sent[-1] == f and e.cslog.count(0x30) == 2 and 0x1E in e.cslog,
+          'card silent at 140h: configuration and window released, 280h used, transmit works')
     # not an Aironet
     global CIS
     save = CIS; CIS = CIS[:7] + [0x01, 0x01] + CIS[9:]

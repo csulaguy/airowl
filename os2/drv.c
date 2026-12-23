@@ -14,7 +14,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 16
+#define DRV_MINOR 17
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -1184,26 +1184,7 @@ static int cs_card_up(u16 sock)
     if (!cfidx) cfidx = 1;
     dlog("socket %u: card %04X/%04X, COR %lXh, config %u (Card Services)", sock, manf, card, base, cfidx);
 
-    /* I/O: the old window again after a reinsertion, then the IOBASE list, then wherever CS likes */
-    {
-        u16 cand[12], nc = 0, ok = 0;
-        if (a.io) cand[nc++] = a.io;
-        for (i = 0; i < n_io && nc < 11; i++) cand[nc++] = io_list[i];
-        cand[nc++] = 0;
-        for (i = 0; i < nc && !ok; i++) {
-            u16 b = cand[i];
-            if (b && (b < 0x100 || (b & 0x3F))) continue;
-            fmemset(&cs_io, 0, sizeof(cs_io));
-            cs_io.sock = sock; cs_io.base1 = b; cs_io.n1 = 64; cs_io.a1 = 0x08; cs_io.lines = 6;   /* 64 ports, 16-bit */
-            cs_call(0xAF1F, cs_handle, &cs_io, sizeof(cs_io));
-            if (!cs_cf) ok = 1;
-            else VL("Card Services: I/O %Xh refused (%x)", b, cs_dx);
-        }
-        if (!ok) { dlog("Card Services gave no I/O window"); return -1; }
-    }
-    cs_io_ok = 1;
-
-    /* IRQ: the one already hooked, else any in the INTERRUPT list */
+    /* IRQ first: the one already hooked, else any in the INTERRUPT list */
     if (irq) mask = 1 << irq;
     else for (i = 0; i < n_irq; i++) if (irq_list[i] && irq_list[i] != 2 && irq_list[i] < 16) mask |= 1 << irq_list[i];
     if (mask) {
@@ -1214,16 +1195,42 @@ static int cs_card_up(u16 sock)
         else VL("Card Services: no IRQ from mask %04X (%x), running polled", mask, cs_dx);
     }
 
-    fmemset(&cs_cfg, 0, sizeof(cs_cfg));
-    cs_cfg.sock = sock; cs_cfg.attr = cs_irq_ok ? 2 : 0;
-    cs_cfg.vcc = cs_cfg.vpp1 = cs_cfg.vpp2 = 50;
-    cs_cfg.inttype = 2; cs_cfg.base = base; cs_cfg.index = (u8)(cfidx | 0x40); cs_cfg.present = present;
-    cs_call(0xAF30, cs_handle, &cs_cfg, sizeof(cs_cfg));
-    if (cs_cf) { dlog("Card Services refused the configuration (%x)", cs_dx); cs_release(); return -1; }
-    cs_cfg_ok = 1;
-
-    a.io = cs_io.base1;
-    if (airo_probe(&a)) { dlog("card does not answer at I/O %Xh", a.io); cs_release(); return -1; }
+    /* I/O: the old window again after a reinsertion, then the IOBASE list, then wherever CS likes.
+       As in direct mode, a window is kept only if the card answers commands there (on a 755C the card
+       never answers at 140h, though nothing else seems to be there). */
+    {
+        u16 cand[12], nc = 0, ok = 0;
+        if (a.io) cand[nc++] = a.io;
+        for (i = 0; i < n_io && nc < 11; i++) if (io_list[i] != a.io) cand[nc++] = io_list[i];
+        cand[nc++] = 0;
+        for (i = 0; i < nc && !ok; i++) {
+            u16 b = cand[i];
+            if (b && (b < 0x100 || (b & 0x3F))) continue;
+            fmemset(&cs_io, 0, sizeof(cs_io));
+            cs_io.sock = sock; cs_io.base1 = b; cs_io.n1 = 64; cs_io.a1 = 0x08; cs_io.lines = 6;   /* 64 ports, 16-bit */
+            cs_call(0xAF1F, cs_handle, &cs_io, sizeof(cs_io));
+            if (cs_cf) { VL("Card Services: I/O %Xh refused (%x)", b, cs_dx); continue; }
+            cs_io_ok = 1;
+            fmemset(&cs_cfg, 0, sizeof(cs_cfg));
+            cs_cfg.sock = sock; cs_cfg.attr = cs_irq_ok ? 2 : 0;
+            cs_cfg.vcc = cs_cfg.vpp1 = cs_cfg.vpp2 = 50;
+            cs_cfg.inttype = 2; cs_cfg.base = base; cs_cfg.index = (u8)(cfidx | 0x40); cs_cfg.present = present;
+            cs_call(0xAF30, cs_handle, &cs_cfg, sizeof(cs_cfg));
+            if (cs_cf) {
+                dlog("Card Services refused the configuration at I/O %Xh (%x)", cs_io.base1, cs_dx);
+                cs_call(0xAF1B, cs_handle, &cs_io, sizeof(cs_io)); cs_io_ok = 0;
+                continue;
+            }
+            cs_cfg_ok = 1;
+            delay_ms(10);
+            a.io = cs_io.base1;
+            if (airo_probe(&a) == 0) { ok = 1; break; }
+            dlog("I/O %Xh: card does not answer there, trying the next window", a.io);
+            cs_call(0xAF1E, cs_handle, &cs_cfg, 4); cs_cfg_ok = 0;
+            cs_call(0xAF1B, cs_handle, &cs_io, sizeof(cs_io)); cs_io_ok = 0;
+        }
+        if (!ok) { dlog("no I/O window where the card answers"); cs_release(); return -1; }
+    }
     if (airo_init(&a)) { dlog("card initialization failed (status %04X)", a.lasterr); cs_release(); return -1; }
     fmemcpy(msc.MscPermStnAdr, a.mac, 6);
     fmemcpy(msc.MscCurrStnAdr, a.mac, 6);
@@ -1357,8 +1364,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.16 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.16 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.17 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.17 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }

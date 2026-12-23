@@ -2,6 +2,10 @@
 
 Only hardware-tested versions (0.9, 0.10, 0.11) are in `releases/`. The earlier versions are development builds, kept in git history and tagged where noted.
 
+## 0.17
+- Under Card Services, a window where the card doesn't answer is given back and the next one from `IOBASE` is tried,
+  as in direct mode. On a 755C the card never answers at 140h; 0.16 gave up there.
+
 ## 0.16
 - IBM's Card Services returns tuple data with the tuple's code and link bytes in front, so 0.14/0.15 read the
   Aironet's manufacturer ID as 0420/015F and left the card alone. When the first byte is the tuple code, the

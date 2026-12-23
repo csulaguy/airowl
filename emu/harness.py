@@ -174,7 +174,7 @@ class Env:
         mu.mem_map(0, 0x100000)
         load(drv, mu)
         s.pcic, s.card = PCIC(), Card()
-        s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}
+        s.out = ''; s.irq = None; s.timer = None; s.eoi = 0; s.sels = []; s.selmap = {}; s.uv = []; s.uvfree = 0; s.ininit = False; s.ring0_in_init = 0
         s.registered = None; s.lookahead = []; s.indcomplete = 0; s.within_lookahead = None
         s.ini = inifile
         mu.mem_write((STUB_SEG << 4), b'\xCB' * 0x1000)          # every stub is a RETF by default
@@ -294,11 +294,22 @@ class Env:
                     mu.mem_write((es << 4) + di + 2 * k, struct.pack('<H', sel))
                 s.retf()
             elif dl == 0x2E:
+                if s.ininit: s.ring0_in_init += 1       # would trap on use: INIT runs at ring 3
                 phys = (ax << 16) | bx; sel = mu.reg_read(UC_X86_REG_SI); cx = mu.reg_read(UC_X86_REG_CX)
                 s.selmap[sel] = phys
                 if phys == MEMWIN: mu.mem_write(sel << 4, b'\xFF' * 4096)
                 else: mu.mem_write(sel << 4, s.rd(phys, cx or 0x10000))
                 s.retf()
+            elif dl == 0x17:                             # PhysToUVirt
+                dh = mu.reg_read(UC_X86_REG_DX) >> 8
+                if dh == 2:
+                    s.uvfree += 1; s.selmap.pop(ax, None); s.retf()
+                else:
+                    phys = (ax << 16) | bx; cx = mu.reg_read(UC_X86_REG_CX)
+                    sel = SEL_BASE + 0x300 + len(s.uv) * 0x100; s.uv.append(sel); s.selmap[sel] = phys
+                    if phys == MEMWIN: mu.mem_write(sel << 4, b'\xFF' * 4096)
+                    else: mu.mem_write(sel << 4, s.rd(phys, cx or 0x10000))
+                    mu.reg_write(UC_X86_REG_ES, sel); mu.reg_write(UC_X86_REG_BX, 0); s.retf()
             elif dl == 0x27: s.retf()                    # VerifyAccess ok
             else: print('  DevHlp %02x not modelled' % dl); s.retf(cf=1)
             return
@@ -394,10 +405,12 @@ def main():
         rp = RP_SEG << 4
         mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
         mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))          # DevHlp = 5000:0000
-        e.autoirq = True
+        e.autoirq = True; e.ininit = True
         e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
-        e.autoirq = False
+        e.autoirq = False; e.ininit = False
         st = struct.unpack('<H', e.rd(rp + 3, 2))[0]
+        check(e.ring0_in_init == 0, 'no ring-0 (GDT) mapping used during INIT (it runs at ring 3)')
+        check(len(e.uv) >= 1 and e.uvfree == len(e.uv), 'ring-3 PhysToUVirt mappings made and freed (%d/%d)' % (e.uvfree, len(e.uv)))
         print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
         check(st == 0x0100, 'INIT status %04x' % st)
         check(e.registered is not None, 'registered with PROTMAN')
@@ -498,9 +511,10 @@ def init_only(drv, keys, opts=None, show=False):
     rp = RP_SEG << 4
     mu.mem_write(rp, bytes([23, 0, 0]) + b'\0' * 20)
     mu.mem_write(rp + 14, struct.pack('<HH', 0, STUB_SEG))
-    e.autoirq = True
+    e.autoirq = True; e.ininit = True
     e.call_far(CODE_SEG, 0, regs={UC_X86_REG_ES: RP_SEG, UC_X86_REG_BX: 0})
-    e.autoirq = False
+    e.autoirq = False; e.ininit = False
+    check(e.ring0_in_init == 0, 'no ring-0 mapping during INIT')
     e.status = struct.unpack('<H', e.rd(rp + 3, 2))[0]
     if show: print('   ' + e.out.replace('\r\n', '\n   ').rstrip())
     return e

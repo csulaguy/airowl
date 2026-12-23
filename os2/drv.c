@@ -13,7 +13,7 @@
 #include "ndis.h"
 
 #define DRV_MAJOR 0
-#define DRV_MINOR 2
+#define DRV_MINOR 3
 #define DEVNAME "AIROWL$"
 
 /* ---------------------------------------------------------------- kernel interface */
@@ -94,6 +94,40 @@ static int dh_phys2gdt(u32 phys, u16 len, u16 sel)
         pop si
     }
     return r;
+}
+
+/* INIT runs at ring 3: GDT selectors from PhysToGDTSelector are ring 0 and fault there.
+   PhysToUVirt gives a ring-3 LDT selector for the init process instead. */
+static void __far *dh_phys2uvirt(u32 phys, u16 len)
+{
+    u16 hi = (u16)(phys >> 16), lo = (u16)phys, sel = 0, off = 0;
+    _asm {
+        push es
+        mov ax, hi
+        mov bx, lo
+        mov cx, len
+        mov dh, 1
+        mov dl, 17h
+        call dword ptr DevHlp
+        jc fail
+        mov sel, es
+        mov off, bx
+    fail:
+        pop es
+    }
+    return sel ? MK_FP(sel, off) : 0;
+}
+
+static void dh_freeuvirt(void __far *v)
+{
+    u16 sel = FP_SEG(v);
+    if (!sel) return;
+    _asm {
+        mov ax, sel
+        mov dh, 2
+        mov dl, 17h
+        call dword ptr DevHlp
+    }
 }
 
 static int dh_verifyaccess(void __far *p, u16 len, u16 write)
@@ -824,13 +858,15 @@ static int ports_free(u16 base)
     return 1;
 }
 
-static int mem_free(u32 phys, u16 sel)
+static u8 __far *initwin;               /* ring-3 view of the attribute window, INIT only */
+
+static int mem_free(u32 phys)
 {
-    u8 __far *w;
+    u8 __far *w = dh_phys2uvirt(phys, 4096);
     u16 i;
-    if (dh_phys2gdt(phys, 4096, sel)) return 0;
-    w = MK_FP(sel, 0);
-    for (i = 0; i < 4096; i += 16) if (w[i] != 0xFF) return 0;
+    if (!w) { VL("memory window %lXh: can't map it", phys); return 0; }
+    for (i = 0; i < 4096; i += 16) if (w[i] != 0xFF) { dh_freeuvirt(w); return 0; }
+    initwin = w;
     return 1;
 }
 
@@ -871,12 +907,12 @@ static int hw_init(void)
         if (p.irq) { irq_list[0] = p.irq; irq_list[1] = 0; n_irq = 2; }
     } else {
         for (i = 0; i < n_mem; i++) {
-            if (mem_free(mem_list[i], sel_attr)) break;
+            if (mem_free(mem_list[i])) break;
             VL("memory window %lXh: in use, skipped", mem_list[i]);
         }
         if (i == n_mem) { dlog("no free 4 KB memory window (MEMWINDOW)"); return -1; }
         p.memwin = mem_list[i];
-        p.attr = MK_FP(sel_attr, 0);
+        p.attr = initwin;
         VL("memory window %lXh for the card's attribute memory", p.memwin);
         if (pcic_power_up(&p)) { dlog("card in socket %d never became ready (status %02X)", p.sock, pcic_rd(&p, 1)); return -1; }
         VL("socket %d: powered at 5 V, card ready", p.sock);
@@ -901,6 +937,7 @@ static int hw_init(void)
         }
         if (i == n_io) { dlog("no usable I/O window (IOBASE)"); return -1; }
     }
+    if (initwin) { dh_freeuvirt(initwin); initwin = 0; p.attr = 0; }
     if (airo_init(&a)) { dlog("card initialization failed (status %04X)", a.lasterr); return -1; }
     return 0;
 }
@@ -938,8 +975,8 @@ static u16 init(u8 __far *rp)
     u16 sels[3], i;
 
     DevHlp = *(void __far * __far *)(rp + 14);
-    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.2 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
-                        : "\r\nAIROWL 0.2 - Cisco Aironet 340/350 NDIS driver\r\n");
+    say(VERBOSE_DEFAULT ? "\r\nAIROWL 0.3 (verbose) - Cisco Aironet 340/350 NDIS driver\r\n"
+                        : "\r\nAIROWL 0.3 - Cisco Aironet 340/350 NDIS driver\r\n");
     tables_init();
 
     if (dh_allocgdt(sels, 3)) { dlog("no GDT selectors"); return 0x810C; }
